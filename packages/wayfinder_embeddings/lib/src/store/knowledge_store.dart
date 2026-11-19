@@ -58,9 +58,9 @@ typedef _Pinned = ({
   List<Float32List>? verified,
 });
 
-/// [paths] sorted, as an unmodifiable list; empty when null.
-List<String> _sorted(Iterable<String>? paths) =>
-    List.unmodifiable([...?paths]..sort());
+/// [paths] sorted, as an unmodifiable list.
+List<String> _sorted(Iterable<String> paths) =>
+    List.unmodifiable([...paths]..sort());
 
 /// A bundle's index for the store's configuration: its canonical `root`,
 /// the namespace `directory` that holds its generations, and the `writer`
