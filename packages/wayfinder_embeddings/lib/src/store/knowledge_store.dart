@@ -58,6 +58,10 @@ typedef _Pinned = ({
   List<Float32List>? verified,
 });
 
+/// [paths] sorted, as an unmodifiable list; empty when null.
+List<String> _sorted(Iterable<String>? paths) =>
+    List.unmodifiable([...?paths]..sort());
+
 /// A bundle's index for the store's configuration: its canonical `root`,
 /// the namespace `directory` that holds its generations, and the `writer`
 /// lock file in that directory.
@@ -480,6 +484,7 @@ class WayfinderKnowledgeStore {
             elapsedMs: watch.elapsedMilliseconds,
             current: current,
             warnings: warnings,
+            unindexedFiles: _sorted(previous.saved.snapshot.assets),
           );
         }
         onProgress?.call(const IndexProgress(IndexPhase.loading));
@@ -585,6 +590,7 @@ class WayfinderKnowledgeStore {
           bundle: root,
           index: directory.path,
           warnings: fitted.diagnostics,
+          unindexedFiles: _sorted(fitted.assets),
           embeddedChunks: counts.embeddedChunks,
           removedChunks: counts.removedChunks,
           writtenChunks: counts.writtenChunks,
