@@ -44,15 +44,20 @@ These are consumer choices, not new OKF rules. History queries can select
 historical status instead. Draft and unverified concepts remain eligible.
 
 The adapter requires `embedder:` and applies no implicit knowledge policy.
-Enable `includeContext` for title/heading inputs and supply
-`countTokens`/`maxTokens` from the encoder.
-Dense retrieval scores the entire eligible vector set exactly; a persistent
-store such as ObjectBox adds persistence, not a relevance advantage. Search fails if an eligible passage
-lacks a compatible vector. The caller owns the store and encoder.
+Passages are embedded with their title, description and section context by
+default (`includeContext: true`), as in the CLI. Supply `countTokens`/`maxTokens`
+from the encoder so the longer inputs fit the model.
+Dense retrieval scores the entire eligible vector set exactly. Search fails
+if an eligible passage lacks a compatible vector. The caller owns the store and encoder.
 Coordinate writes when multiple index instances share a bundle. Search responses
 separate query-ranked `matches` from bounded policy-selected `context`, including
 inclusion reasons and typed `KnowledgeNotice`s about unresolved links and
 excluded governing context. They are candidates, not an answerability verdict.
+Context holds each document's best passage. With
+`KnowledgeSearchPolicy.secondPassageMargin`, a document's second-best passage
+follows it when it scores within that margin. The context limit counts
+documents, so the extra passage never displaces one. The knowledge store
+searches with `knowledgeSecondPassageMargin` (0.03).
 
 The caller's store persists passage text and vectors, or holds them in memory.
 `KnowledgeSnapshot.toMap/fromMap` round-trips fitted passages and the source inputs needed to reconstruct the OKF
@@ -103,12 +108,14 @@ try {
   `WayfinderEncoderProvider` declares the encoder's identity, which names the
   index without opening a model, and opens encoders on demand;
   `LocalModelEncoderProvider` loads a GGUF file the host located, after
-  checking its size and SHA-256. The store keeps indexes as plain files and
-  needs no database library. The CLI's own host code is
-  `packages/wayfinder_cli/lib/src/native_runtime.dart`. Everything a host
+  checking its size and SHA-256. The default store uses plain files. The CLI
+  and MCP server register the SQLite driver in
+  `packages/wayfinder_cli/lib/src/native_runtime.dart`. See the
+  [SQLite driver](../wayfinder_drift/README.md). Everything a host
   names, `BaseEmbedder`, `Chunk` and `KnowledgeSearchResponse` included,
   comes from `knowledge_store.dart`.
-- **Operations.** `status` compares the saved index with the bundle without
+- **Operations.** `verify` checks the complete vector checksum without loading
+  an encoder. `status` compares the saved index with the bundle without
   an encoder: `KnowledgeIndexMissing`, `KnowledgeIndexCurrent` (with its
   input warnings), `KnowledgeIndexStale` (the changed paths) or
   `KnowledgeIndexIncompatible` (why). `index` returns at once for a current
@@ -176,7 +183,7 @@ try {
   directory. The bundle key hashes the canonical root, so worktrees and copies
   index separately; the configuration key hashes the chunking, snapshot and
   storage configuration and the llama.cpp release `wayfinderLlamaCppRuntime`
-  names with the encoder identity, so another model, chunker, format or
+  names with the encoder identity, so another model, chunker, record codec or
   runtime release never reads or replaces an index ([what a host
   checks](#local-model-and-builds)). The directory holds
   `writer.lock`, a `current` pointer, and immutable generations,
@@ -184,9 +191,9 @@ try {
   (the magic `WFVF32\0\x01`, then the dimension and row count as
   little-endian 32-bit integers) followed by one little-endian float32 row per
   snapshot chunk, in chunk order. The record names the vectors' dimension, row
-  count, SHA-256 and a hash of the input each row embeds. Before scoring, a
-  reader checks the vector shape and file digest and the input-hash list's
-  shape; it does not recompute those input hashes from the snapshot. Indexing
+  count, SHA-256 and a hash of the input each row embeds. Before scoring, the
+  store checks the record and vector shape, not the digest. Publication,
+  reuse by `index`, and `verify` hash the canonical float32 rows. Indexing
   uses them to decide which vectors it can reuse. A 0.2 index, at
   `indexes/<sha256 of the root>/`, and an
   ObjectBox-backed one from an earlier 0.3 build, at
@@ -215,7 +222,8 @@ try {
   operation opens and disposes its own encoder; with it, operations share one
   encoder, one call into it at a time (a batch of passages, a query vector or
   a token count), so a search runs between an index's batches, and share the
-  parsed snapshots, up to `cacheBytes`. Only a failure in the encoder, or an
+  parsed snapshots and detached verified rows, up to `cacheBytes`. Readers
+  close after each operation even when those rows are cached. Only a failure in the encoder, or an
   unexpected error, discards the shared encoder and snapshots; a stale, busy
   or cancelled operation keeps them. `releaseEncoder()` disposes the shared
   encoder once the operations using it finish and keeps the snapshots, and
@@ -294,6 +302,26 @@ Alternative model weights stay in benchmark tooling:
 into `DIR/<model-id>/`, never into the Wayfinder data directory. The
 application model remains Arctic XS Q8_0.
 
+## Write a storage driver
+
+A storage driver implements `GenerationFormat` and `GenerationReader` from
+`package:wayfinder_embeddings/knowledge_store.dart`. Their doc comments state
+the contract, including how to report a format-specific diagnostic with
+`GenerationOpenException`. Register a driver with the `formats` argument of
+`WayfinderKnowledgeStore`, whose doc comment says which format writes and
+which formats read. Wayfinder computes the final score of every row a reader
+returns, so search results are the same in every format.
+
+Drivers can import shared scoring and validation from
+`package:wayfinder_embeddings/storage_driver.dart`. Drivers that also back
+`BaseStore` implement `BaseStore.findSimilar` for its search.
+
+The workspace-only `wayfinder_storage_testing` package tests a driver.
+`runGenerationFormatContract` and `runKnowledgeStoreSuites` take a
+`GenerationFormatHarness`. `runGenerationRankingParity` and
+`runGenerationRandomParity` exercise ranking against exact search, including
+near ties. `runStoreContract` takes a factory that creates a fresh `BaseStore`.
+
 ## Command-line entry points
 
 From the repository root, the profile CLI resolves the example project's
@@ -316,10 +344,9 @@ dart run tool/prepare_model.dart
 dart run example/knowledge_example.dart
 
 # Compare retrieval components on the committed OKF fixture.
-dart run tool/evaluate_okf_retrieval.dart --stores=memory --split=development --output=comparison_results/okf-development.json
+dart run tool/evaluate_okf_retrieval.dart --split=development --output=comparison_results/okf-development.json
 
 # Build the generic corpus evaluation CLI with its native assets.
-# ObjectBox must already be installed: run melos run objectbox:install at root.
 dart run tool/build_wayfinder_embeddings.dart --offline
 ```
 
@@ -442,30 +469,12 @@ It collapses repeated contexts to the first child hit.
 - `MemoryStore` is the default. It performs exact brute-force vector search and
   accepts any embedding dimension. Use it for tests, evaluation, and
   single-repository search.
-- `ObjectBoxStore` persists chunks and embeddings and searches with an HNSW
-  index. Its generated entity is fixed at 384 dimensions. It needs a platform
-  library that is not committed; install it with `melos run objectbox:install`.
-  The installer pins native 6.0.0-beta2, verifies the release archive's
-  SHA-256 before extracting it, and writes only to this package's `lib/`
-  directory. It covers every platform upstream publishes for
-  6.0.0-beta2 - macOS universal, linux x64/aarch64/armv7hf/armv6hf and windows
-  x64/x86/arm64 - and refuses anything without a pinned hash rather than
-  installing another architecture.
-  The package accepts any Dart `objectbox` 6.x from 6.0.0-preview.6. The
-  repository's workspace overrides it to 6.0.0-preview.6, the Dart release
-  ObjectBox pairs with native 6.0.0-beta2, so its tests and native bundles
-  always pair the two; `tool/objectbox_assets/manifest.json` records both
-  (`dartVersion` and `version`), and `test/objectbox_assets_test.dart` fails
-  when the override and the manifest differ.
-  Tests that need the library, such as `test/objectbox_store_test.dart`, are
-  tagged `native` and enabled only with `WAYFINDER_REQUIRE_NATIVE=1`, regardless
-  of installed assets. Native CI installs it and selects `--tags native`;
-  missing prerequisites fail. The knowledge store does not use it.
-  `minimumSearchCandidates` defaults to 50 independently of the result limit,
-  trading extra work for the recall measured on the fixture corpus.
+- `DriftStore` persists chunks and embeddings in SQLite. Search is an exact
+  full scan scored with sqlite-vec's cosine distance function. See
+  [wayfinder_drift](../wayfinder_drift/README.md).
+- The optional [wayfinder_objectbox](../wayfinder_objectbox/README.md) package
+  provides a persistent `BaseStore` for callers that need one.
 
-Both implement `BaseStore`. `storeBatch` writes chunks and embeddings together;
-`ObjectBoxStore` overrides it with one transaction.
 Memory search uses cosine similarity, returns zero for zero vectors, and scales
 finite vectors before scoring to avoid numeric overflow or underflow.
 
@@ -519,7 +528,6 @@ From the repository root:
 
 ```bash
 melos run wayfinder_embeddings:prepare
-melos run objectbox:install
 melos run wayfinder_embeddings:build
 ```
 
@@ -530,9 +538,8 @@ directory, and verifies its size and SHA-256. It then stages a verified copy as
 `models/embedding.gguf` with a manifest, the spec's `toMap()`: its `id`,
 `displayName`, source, size, SHA-256, preprocessing and license. Weights stay
 out of Git. A model that an earlier release downloaded into llamadart's shared
-cache is copied from there instead, and stays where it is. `objectbox:install` verifies its pinned
-release archive the same way, so every native asset a bundle ships is checked
-against a recorded hash. From this package, add `--offline` to
+cache is copied from there and remains in that cache. From this package, add
+`--offline` to
 `dart run tool/prepare_model.dart` or `dart run tool/build_wayfinder_embeddings.dart` to
 require an already staged or cached model. Native build hooks may still need
 their own runtime cache; `--offline` controls model acquisition only.
@@ -573,8 +580,7 @@ bundled. GGUF weights use the explicit preparation/packaging step because
 Dart's `data_assets` support is experimental.
 
 The build creates `build/wayfinder_embeddings/bundle/` with an executable under `bin/`,
-native libraries under `lib/` (ObjectBox's DLL is beside the executable on
-Windows), and weights, manifest, license, and attribution under `models/`.
+native libraries under `lib/`, and weights, manifest, license, and attribution under `models/`.
 Distribute the whole bundle. Its executable passes the model beside it in
 `models/`; the library's `defaultEmbeddingModelFile` never looks next to the
 running executable, and uses an `installation` its caller names, then the
@@ -690,15 +696,6 @@ rejects oversized inputs. Explicit `LongInputPolicy.truncate` (CLI
 chunk text and source ranges remain complete. Prefer splitting oversized source
 chunks when preserving full semantic coverage matters.
 
-Existing databases using the previous vector schema require reindexing into a
-**new directory**. The store refuses to open incompatible databases before
-ObjectBox modifies them. Regenerate committed entity bindings with `melos build`
-when changing the schema; preserve `lib/objectbox-model.json` UID history.
-The committed bindings come from `objectbox_generator` 6.0.0-preview.6 and
-keep every id and UID 0.2.0 used, so a store 0.2.0 wrote opens unchanged.
-`test/objectbox_store_test.dart` opens such a store from
-[`test/fixtures/objectbox-0.2.0/`](test/fixtures/objectbox-0.2.0/README.md).
-
 Run `dart run example/native_example.dart` after preparing the model.
 Generic Markdown chunking preserves caller-supplied metadata; an OKF adapter
 still needs to parse and supply the concept metadata.
@@ -712,16 +709,15 @@ Extend `BaseChunker` or `BaseEmbedder`. Register a chunker with
 ## Test lanes
 
 Run packages sequentially with concurrency 2. The model-free lane keeps
-CountingEmbedder/fake-engine behavior, MemoryStore and pure ObjectBox
-schema/scoring checks; it does not load a real model or open ObjectBox:
+CountingEmbedder, fake-engine behavior, and MemoryStore coverage without
+loading a model:
 
 ```sh
 dart test --concurrency=2 --exclude-tags native
 ```
 
-The real inference, ObjectBox contract/persistence/migration, duplicate-id
-persistence and installed-library checks are tagged `native`. After preparing
-the pinned assets with the existing commands above, explicitly request them:
+Real inference tests are tagged `native`. Prepare the pinned model before
+running them:
 
 ```sh
 WAYFINDER_REQUIRE_NATIVE=1 dart test --concurrency=2 --tags native
@@ -731,8 +727,7 @@ Both flag and selector make the intended run clear. The flag makes missing
 prerequisites fail rather than skip. Native tests never auto-enable because
 assets exist; plain `dart test` skips them unless the flag is set. CI keeps
 model-free coverage on minimum/stable and native coverage on stable, along
-with the existing real bundle and retrieval checks. No model identity or
-persistence schema changes with this test scheduling.
+with the native bundle and retrieval checks.
 
 ## Evaluation
 
@@ -755,6 +750,38 @@ dart run tool/compare_embeddings.dart \
 
 The gate allows absolute drops of 0.05 Recall@10 and 0.03 nDCG@10 by default.
 Update goldens with `UPDATE_GOLDENS=1` only after reviewing the content change.
+
+The OKF fixture gate checks the memory store's runs against one baseline on
+both splits. Any value below its baseline fails, including a single lost
+question:
+
+```bash
+dart run tool/evaluate_okf_retrieval.dart --no-timing \
+  --split=development,held_out \
+  --baseline=fixtures/benchmarks/okf_retrieval_baseline.json \
+  --output=comparison_results/okf-memory.json
+```
+
+Run the same command from `packages/wayfinder_drift` or
+`packages/wayfinder_objectbox` with `--stores=drift` or `--stores=objectbox`,
+`--baseline=../wayfinder_embeddings/fixtures/benchmarks/okf_retrieval_baseline.json` and
+`WAYFINDER_EMBEDDING_MODEL=../wayfinder_embeddings/models/embedding.gguf`.
+Those stores run only `findSimilar/*`, gated against the same values and exact
+ranking.
+
+The 160-query comparison fixture gate runs one split per process:
+
+```bash
+for split in development test; do
+  dart run tool/benchmark_retrieval.dart --split=$split --iterations=0 \
+    --verify-token-budget --database=comparison_results/db-$split \
+    --baseline=fixtures/benchmarks/embedding_comparison_baseline.json \
+    --output=comparison_results/comparison-$split.json
+done
+```
+
+Add `--update-baseline` to rewrite a split's baseline after reviewing its
+per-query changes.
 
 The judged corpus is mostly Dart, and this package has no Dart chunker.
 `--reference-chunks` replays the corpus golden's chunks for every file no

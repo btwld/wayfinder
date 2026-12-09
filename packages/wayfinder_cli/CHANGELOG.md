@@ -1,3 +1,18 @@
+# 0.5.0-beta.2 (unreleased)
+
+- Search context can follow a document's best passage with its second-best
+  one when the two score within 0.03, so a path can appear twice in
+  `context`; Markdown output shows a matched document's second passage under
+  its match. The extra passage takes no other document's place: the documents
+  and linked concepts a search returns are unchanged.
+- Add `wayfinder status <bundle>` to verify the saved index without loading a
+  model.
+- CLI and MCP publish SQLite generations and search them through sqlite-vec.
+  The first index of an unchanged, verified plain-file generation republishes
+  it without opening the encoder or embedding. Older CLI releases cannot read
+  a SQLite generation. Reindexing with an older release rebuilds the index and
+  embeds the source passages again.
+
 # 0.5.0-beta.1
 
 - Depends on `ack` and `ack_mcp_dart` `^2.0.0-beta.2`, and tests with `okf`
