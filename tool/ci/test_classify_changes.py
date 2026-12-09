@@ -380,7 +380,9 @@ class WorkflowContractTest(unittest.TestCase):
             '--baseline=../wayfinder_embeddings/fixtures/benchmarks/okf_retrieval_baseline.json',
             objectbox)
         required = _job_section(ci, 'required-checks:')
-        self.assertIn('needs: [changes, test, native-retrieval, native-objectbox]', required)
+        self.assertIn(
+            'needs: [changes, test, native-retrieval, native-objectbox, knowledge]',
+            required)
         self.assertIn('native-objectbox=${{ needs.native-objectbox.result }}', required)
 
 
