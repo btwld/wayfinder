@@ -2,6 +2,7 @@ import 'dart:async';
 import 'dart:convert';
 import 'dart:isolate';
 
+import 'package:meta/meta.dart';
 import 'package:okf/okf.dart';
 import 'package:path/path.dart' as p;
 
@@ -166,9 +167,14 @@ final class ProfilePackage {
   ///
   /// Every call runs the tests: an earlier verdict is never reused, because
   /// it could outlive the engine that reached it.
+  ///
+  /// [debugFailure] is for tests only: when set, the isolate calls it before
+  /// parsing, so a test can reach the path for an error the parser does not
+  /// expect without depending on what overflows a given Dart SDK.
   static Future<ProfilePackage> parseWithin(
     String json, {
     Duration timeout = parseTimeout,
+    @visibleForTesting void Function()? debugFailure,
   }) async {
     final port = ReceivePort();
     // Null once the parse passed, and otherwise why it failed.
@@ -204,7 +210,7 @@ final class ProfilePackage {
       try {
         isolate = await Isolate.spawn(
           _parseOnIsolate,
-          (port.sendPort, json),
+          (port.sendPort, json, debugFailure),
           onExit: port.sendPort,
           onError: port.sendPort,
           debugName: 'wayfinder-profile-package',
@@ -405,9 +411,10 @@ final class ProfilePackage {
 
 /// The whole work of [ProfilePackage.parseWithin]'s isolate: the parse,
 /// reported on the port.
-void _parseOnIsolate((SendPort, String) input) {
-  final (port, json) = input;
+void _parseOnIsolate((SendPort, String, void Function()?) input) {
+  final (port, json, debugFailure) = input;
   try {
+    debugFailure?.call();
     ProfilePackage._parse(json, beforeTests: port.send);
     port.send(true);
   } on ProfilePackageException catch (error) {
