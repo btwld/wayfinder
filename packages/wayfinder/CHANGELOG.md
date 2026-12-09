@@ -6,6 +6,10 @@
   fixes its bytes, so the write now succeeds when the file already holds them.
   Other write failures, and lock and configuration writes, are unchanged.
 
+- `ProfilePackage.parseWithin` takes a `@visibleForTesting` `debugFailure`
+  callback that the parse isolate calls first, so tests reach the
+  unexpected-error path on every Dart SDK.
+
 - Fix desktop browsing of attachment-heavy projects: read only bounded Markdown
   and project configuration/lock bytes; inventory attachments and omitted
   documents with size, modification time and a per-file refusal. The unpublished
