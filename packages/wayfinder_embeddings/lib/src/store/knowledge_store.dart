@@ -58,6 +58,14 @@ typedef _Pinned = ({
   List<Float32List>? verified,
 });
 
+/// The [assets] to report as unindexed: every asset except those inside a
+/// dot-prefixed file or folder (OS and VCS metadata such as `.DS_Store`,
+/// `.gitkeep` or `.git/`), which hold no knowledge. okf lists assets in path
+/// order, which filtering keeps.
+List<String> _unindexed(List<String> assets) => List.unmodifiable(
+  assets.where((path) => !path.split('/').any((part) => part.startsWith('.'))),
+);
+
 /// A bundle's index for the store's configuration: its canonical `root`,
 /// the namespace `directory` that holds its generations, and the `writer`
 /// lock file in that directory.
@@ -480,6 +488,7 @@ class WayfinderKnowledgeStore {
             elapsedMs: watch.elapsedMilliseconds,
             current: current,
             warnings: warnings,
+            unindexedFiles: _unindexed(previous.saved.snapshot.assets),
           );
         }
         onProgress?.call(const IndexProgress(IndexPhase.loading));
@@ -585,6 +594,7 @@ class WayfinderKnowledgeStore {
           bundle: root,
           index: directory.path,
           warnings: fitted.diagnostics,
+          unindexedFiles: _unindexed(fitted.assets),
           embeddedChunks: counts.embeddedChunks,
           removedChunks: counts.removedChunks,
           writtenChunks: counts.writtenChunks,
