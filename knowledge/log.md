@@ -1,7 +1,20 @@
 # Knowledge Log
 
+## 2026-12-10
+
+* **Creation**: [Let storage drivers return the exact nearest rows](retrieval/let-storage-drivers-return-exact-nearest-rows.md) A registered generation format stores each generation and returns its exact nearest rows, while the core publishes, verifies and computes every final score; plain files stay the default.
+* **Creation**: [Store CLI and MCP generations in SQLite](retrieval/store-cli-and-mcp-generations-in-sqlite.md) CLI and MCP generations are one SQLite file searched natively with sqlite-vec and an exact fallback, and a verified plain-file index is republished without inference.
+* **Creation**: [Ship ObjectBox as an optional store](retrieval/ship-objectbox-as-an-optional-store.md) The persistent BaseStore driver and its native dependency live in wayfinder_objectbox, tuned so HNSW returns the exact top 10; application indexes do not use it.
+* **Creation**: [Add a document's second passage to search context](retrieval/add-a-second-passage-to-search-context.md) A document contributes its second-best passage when it scores within 0.03 of its best; the context limit still counts documents.
+
 ## 2026-11-18
 
+* **Creation**: [Query live concepts exactly](retrieval/query-live-concepts-exactly.md) Read-only structured queries in the core project library, shared by CLI and MCP, with saved query ids in `<project>/.wayfinder/queries/`.
+* **Creation**: [Bound ingestion and cite resolved sources](retrieval/bound-ingestion-and-cite-resolved-sources.md) Search Markdown shows the shared resolver's source decisions, encoder failure is attributed at its own calls, and ingestion is bounded by digests and a temporary spool.
+* **Creation**: [Publish indexes as immutable generations](retrieval/publish-indexes-as-immutable-generations.md) Snapshot and vector generations with an atomically replaced pointer, readable during refresh, in which every storage format returns the same exact nearest rows; plus the model lookup order.
+* **Creation**: [Retrieve with dense search only](retrieval/retrieve-with-dense-search-only.md) Library, CLI, MCP and evaluation searches are dense, with no lexical or hybrid mode and no implicit fallback.
+* **Creation**: [Embed with a verified local model](retrieval/embed-with-a-local-model.md) Verified local Arctic Embed XS Q8_0 weights, chosen on size and cost.
+* **Area created**: [retrieval](retrieval/index.md) holds finding knowledge: the embedding model, dense search, index storage, ingestion, exact queries.
 * **Creation**: [Read Profile sources from the project's repository or a managed mirror](profiles/manage-profile-source-mirrors.md) Committed objects of the project's own repository are borrowed without a mirror, and abandoned mirrors are collected under sibling locks.
 * **Creation**: [Keep every Profile independent](profiles/keep-every-profile-independent.md) Every Profile is its own package with its own parent and executable rules, and every rule sees the vocabulary of the whole chain plus the project.
 * **Creation**: [Express Profile rules as data](profiles/express-rules-as-data.md) Rules are schemas over parsed facts or named builtins, facts carry no Profile's directory policy, the engine reads one package format, and generated output is pinned to the generator revision.
