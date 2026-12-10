@@ -77,8 +77,8 @@ Exact metadata views and saved query IDs are documented in [structured queries](
 | Install or configure | [Install](docs/install.md), [project configuration](docs/wayfinder-configuration.md) |
 | Author, review or adopt knowledge | [Skills](skills/README.md), [examples](examples/README.md) |
 | Embed or understand the engine | [API routes](knowledge/architecture/entry-points.md#cli-mcp-and-dart-apis), [contract](implementation/okf-implementation-guide.md), [decisions](knowledge/index.md) |
-| Integrate against the prepared 0.5 surface | [Compatibility and support contract](docs/stability.md) |
-| Develop or release | [Contributing](docs/contributing.md), [releasing](docs/releasing.md) |
+| Integrate with the prepared packages | [Compatibility and support contract](docs/stability.md) |
+| Develop or release | [Contributing](knowledge/ways-of-working/index.md), [releasing](knowledge/ways-of-working/release-wayfinder.md) |
 
 ## Repository layout
 
@@ -88,13 +88,18 @@ store, storage driver tests and the Flutter reader SDK.
 `profiles/bitwild/` owns Bitwild's rules, skill and history; `skills/` is generic.
 `implementation/` and `docs/schemas/` hold the engine contract. `knowledge/` holds
 Wayfinder's own decisions, vocabulary and ways of working. `examples/` holds
-illustrative bundles; `docs/` holds user and contributor guides; `tool/` holds tooling.
+illustrative bundles; `docs/` holds the user guides; `tool/` holds tooling.
 
 ## Contributing
 
-Read [AGENTS.md](AGENTS.md) and the [change requirements](docs/contributing.md).
+Read [AGENTS.md](AGENTS.md) and the change requirements for the
+[engine contract](knowledge/ways-of-working/change-the-engine-contract.md) or
+[a Profile](knowledge/ways-of-working/change-a-profile.md).
+
+For the repository's format-3 Profile, follow the [source build instructions](knowledge/ways-of-working/develop-in-the-dart-workspace.md)
+if your installed CLI still reads format 2.
 
 ## Contributor checks
 
-Run the [core checks](docs/contributing.md#checks) and report results.
+Run the [core checks](knowledge/ways-of-working/run-contributor-checks.md#checks) and report results.
 Development requires Dart 3.11 or later; stable SDK formatting is canonical.
