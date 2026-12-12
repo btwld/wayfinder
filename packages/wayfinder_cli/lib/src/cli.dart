@@ -370,7 +370,7 @@ class WayfinderCli {
           'hooks',
           negatable: false,
           help:
-              'Also refresh the index after git pulls, checkouts and rebases '
+              'Refresh the index after pulls, branch switches, rebases and amendments '
               'that change the bundle.',
         ),
     );

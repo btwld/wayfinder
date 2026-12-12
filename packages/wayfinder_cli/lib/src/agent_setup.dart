@@ -445,7 +445,7 @@ class AgentSetup {
       if (hook.after != null &&
           !{
             expected,
-            script(quoted, legacy: true),
+            if (name == 'post-rewrite') script(quoted, legacy: true),
             if (_simpleBundle(bundle)) ...[
               script(bundle, legacy: true),
               script(bundle, unguarded: true),
