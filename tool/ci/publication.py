@@ -34,7 +34,7 @@ def _block(text: str, key: str) -> list[str]:
     """Read a plain top-level block. Never interpret unknown syntax as an empty block."""
     lines = []
     active = None
-    found = False
+    seen = set()
     for line in text.splitlines():
         if not line.strip() or line.lstrip().startswith('#'):
             continue
@@ -48,11 +48,12 @@ def _block(text: str, key: str) -> list[str]:
         field = re.fullmatch(r'([a-z][a-z0-9_]*):(?:[ \t]+(.*))?', line)
         if not field:
             raise ValueError(f'Expected plain top-level pubspec key: {line}')
+        if field[1] in seen:
+            raise ValueError(f'Duplicate top-level pubspec key: {field[1]}')
+        seen.add(field[1])
         active = field[1] == key
-        if active:
-            if found or field[2]:
-                raise ValueError(f'Expected a single block for {key}: {line}')
-            found = True
+        if active and field[2]:
+            raise ValueError(f'Expected a single block for {key}: {line}')
     return lines
 
 

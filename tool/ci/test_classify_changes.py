@@ -356,21 +356,12 @@ class WorkflowContractTest(unittest.TestCase):
             encoding='utf-8')
         self.assertNotIn('macos', installer.casefold())
 
-    def test_publish_and_distribution_stay_standard_ubuntu_without_pull_requests(self):
-        for name in (
-            'publish-wayfinder.yml',
-            'publish-wayfinder-cli.yml',
-            'publish-wayfinder-embeddings.yml',
-            'publish-wayfinder-drift.yml',
-            'publish-wayfinder-objectbox.yml',
-            'distribute-wayfinder.yml',
-        ):
-            text = (ROOT / '.github/workflows' / name).read_text(encoding='utf-8')
-            with self.subTest(workflow=name):
-                self.assertNotIn('pull_request:', text)
-                self.assertIn('cancel-in-progress: false', text)
-                self.assertNotIn('ubuntu-slim', text)
-                self.assertNotIn('macos', text.casefold())
+    def test_distribution_stays_standard_ubuntu_without_pull_requests(self):
+        text = (ROOT / '.github/workflows/distribute-wayfinder.yml').read_text(encoding='utf-8')
+        self.assertNotIn('pull_request:', text)
+        self.assertIn('cancel-in-progress: false', text)
+        self.assertNotIn('ubuntu-slim', text)
+        self.assertNotIn('macos', text.casefold())
 
     def test_native_selection_retains_full_lock_stress_and_bundle_gates(self):
         ci = (ROOT / '.github/workflows/ci.yml').read_text(encoding='utf-8')

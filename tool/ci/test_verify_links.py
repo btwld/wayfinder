@@ -82,6 +82,21 @@ class LinkRulesTest(unittest.TestCase):
             files[source] = f'Before\n[related]({space}../retrieval/missing-trial.md)\n'
             self.assertEqual(self.issues(files), [('link-resolves', source, 2)])
 
+    def test_loose_list_paragraphs_and_nested_items_keep_their_links(self):
+        text = (
+            '1. Parent\n\n'
+            '    [Child](missing.md)\n\n'
+            '    - [Nested](\n      nested.md)\n\n'
+            '          [Code](ignored.md)\n\n'
+            '    [Wrapped](\n    wrapped.md)\n\n'
+            'Outside the list.\n\n'
+            '    [Code](ignored.md)\n'
+        )
+        self.assertEqual(
+            [(ref.line, ref.written) for ref in links.markdown_references('a.md', text)],
+            [(3, 'missing.md'), (5, 'nested.md'), (10, 'wrapped.md')],
+        )
+
     def test_wrapped_links_do_not_cross_code_or_blank_lines(self):
         text = (
             '~~~\n[dead](\nmissing.md)\n~~~\n'

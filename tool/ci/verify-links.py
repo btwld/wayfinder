@@ -47,6 +47,7 @@ PROFILE_PACKAGE = "wayfinder-profile.json"
 CODE_PATH_SOURCES = "knowledge/"
 
 _FENCE = re.compile(r"^\s*(`{3,}|~{3,})(.*)$")
+_LIST_ITEM = re.compile(r"(?:[-+*]|[0-9]{1,9}[.)]) {1,4}")
 _INLINE_CODE = re.compile(r"(?<!`)(`+)(?!`).+?(?<!`)\1(?!`)", re.S)
 _INLINE_LINK = re.compile(
     r"""\]\(\s*(?:<([^>\n]*)>|([^)\s]+))(?:\s+(?:"[^"]*"|'[^']*'))?\s*\)"""
@@ -161,15 +162,27 @@ def _prose_blocks(text: str) -> Iterator[tuple[int, str]]:
     """Keep soft breaks in prose, never join across fences or empty lines."""
     lines = []
     start = 0
+    margins = [0]
     for number, line in _prose_lines(text):
         if lines and (not line.strip() or number != start + len(lines)):
             yield start, "\n".join(lines)
             lines = []
+        if not line.strip():
+            continue
+        # A blank line can start another paragraph in a list item. Indented
+        # code starts four columns beyond the item's content margin.
+        line = line.expandtabs(4)
+        indent = len(line) - len(line.lstrip(" "))
+        while indent < margins[-1]:
+            margins.pop()
+        margin = margins[-1]
         if not lines:
-            if not line.strip() or line.startswith(("    ", "\t")):
+            if indent >= margin + 4:
                 continue
             start = number
-        lines.append(line)
+        if marker := _LIST_ITEM.match(line, indent):
+            margins.append(marker.end())
+        lines.append(line[margin:])
     if lines:
         yield start, "\n".join(lines)
 

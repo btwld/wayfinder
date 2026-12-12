@@ -99,6 +99,10 @@ class SourceCiTest(unittest.TestCase):
             with self.subTest(package=package):
                 workflow = f'publish-{package.replace("_", "-")}.yml'
                 text = (preflight.ROOT / '.github/workflows' / workflow).read_text()
+                self.assertNotIn('pull_request:', text)
+                self.assertIn('cancel-in-progress: false', text)
+                self.assertNotIn('ubuntu-slim', text)
+                self.assertNotIn('macos', text.casefold())
                 verify, publish = text.split('\n  publish:\n')
                 self.assertIn('actions: read', verify)
                 self.assertNotIn('id-token: write', verify)
@@ -542,6 +546,18 @@ class SiblingPublicationTests(unittest.TestCase):
                      'dependencies:\n  wayfinder: any\ndependencies:\n  other: any'):
             with self.subTest(text=text), self.assertRaises(ValueError):
                 publication.dependencies(text)
+
+    def test_duplicate_package_keys_are_rejected_even_with_unsupported_values(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            (root / 'pubspec.yaml').write_text('workspace:\n  - core\n')
+            (root / 'core').mkdir()
+            pubspec = root / 'core/pubspec.yaml'
+            for duplicate in ("name: 'other'", "version: '2.0.0'", 'version: # missing'):
+                pubspec.write_text(f'name: core\nversion: 1.0.0\n{duplicate}\n')
+                with self.subTest(duplicate=duplicate), self.assertRaisesRegex(
+                        ValueError, 'Duplicate top-level pubspec key'):
+                    publication.workspace_packages(root)
 
     def test_new_workspace_dependency_is_discovered_without_a_second_list(self):
         with tempfile.TemporaryDirectory() as directory:
