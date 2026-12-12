@@ -1,5 +1,9 @@
 # 0.5.0-beta.2 (unreleased)
 
+- Refuse unmanaged hook replacements before setup writes. Preserve custom
+  handlers, respect existing Git hook routing and refresh the correct
+  changes after amend. `--force` affects only the MCP server entry.
+
 - Search context can follow a document's best passage with its second-best
   one when the two score within 0.03, so a path can appear twice in
   `context`; Markdown output shows a matched document's second passage under

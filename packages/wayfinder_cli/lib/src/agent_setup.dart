@@ -19,6 +19,9 @@ const wayfinderSessionContext =
     'Follow its references to author-knowledge-bundle for writing, '
     'adopt-knowledge-bundle for adoption, and assess-knowledge-bundle for audits.';
 
+const _hookSetup =
+    'wayfinder setup --hooks at the Git root, '
+    'using the same --bundle option if specified.';
 const _sessionCommand = 'wayfinder session-context';
 const _routingStart = '<!-- wayfinder:session-start -->';
 const _routingEnd = '<!-- /wayfinder:session-start -->';
@@ -144,6 +147,7 @@ class AgentSetup {
     if (bundle != null &&
         (bundle.trim().isEmpty ||
             p.isAbsolute(bundle) ||
+            p.posix.isAbsolute(relative) ||
             relative == '..' ||
             relative.startsWith('../') ||
             relative.startsWith('-') ||
@@ -153,340 +157,379 @@ class AgentSetup {
         '--bundle must be a path inside the project.',
       );
     }
-    final file = File(p.join(project, '.mcp.json'));
-    var config = <String, Object?>{};
-    if (await file.exists()) {
-      final Object? decoded;
-      try {
-        decoded = jsonDecode(await file.readAsString());
-      } on FormatException {
-        throw const WayfinderException(
-          'setup-failed',
-          '.mcp.json is not valid JSON.',
-        );
-      }
-      if (decoded is! Map<String, Object?>) {
-        throw const WayfinderException(
-          'setup-failed',
-          '.mcp.json must contain a JSON object.',
-        );
-      }
-      config = decoded;
-    }
+    final root = Directory(project).resolveSymbolicLinksSync();
+    final plan = _SetupPlan(root, _run, _out);
+    final file = plan.read('.mcp.json');
+    final config = file.json();
     final servers = config['mcpServers'] ?? <String, Object?>{};
     if (servers is! Map<String, Object?>) {
-      throw const WayfinderException(
-        'setup-failed',
-        '.mcp.json mcpServers must be an object.',
-      );
+      _fail('.mcp.json mcpServers must be an object.');
     }
     final entry = {
       'type': 'stdio',
       'command': 'wayfinder',
       'args': ['mcp', if (bundle != null) relative],
     };
-    final existing = servers['wayfinder'];
-    if (existing != null && jsonEncode(existing) == jsonEncode(entry)) {
-      _out('.mcp.json already configures the Wayfinder MCP server.');
-    } else if (existing != null && !force) {
-      throw const WayfinderException(
-        'setup-failed',
+    if (_equal(servers['wayfinder'], entry)) {
+      plan.messages.add(
+        '.mcp.json already configures the Wayfinder MCP server.',
+      );
+    } else if (servers.containsKey('wayfinder') && !force) {
+      _fail(
         '.mcp.json already has a different wayfinder server. '
-            'Rerun with --force to replace it.',
+        'Rerun with --force to replace it.',
       );
     } else {
       config['mcpServers'] = {...servers, 'wayfinder': entry};
-      await file.writeAsString(
-        '${const JsonEncoder.withIndent('  ').convert(config)}\n',
-      );
-      _out('Configured the Wayfinder MCP server in ${file.path}.');
+      file.setJson(config);
+      plan.messages.add('Configured the Wayfinder MCP server in ${file.path}.');
     }
     if ((bundle != null ||
-            !await File(p.join(project, 'wayfinder.json')).exists()) &&
-        !await Directory(p.join(project, relative)).exists()) {
-      _out(
+            !File(p.join(root, 'wayfinder.json')).existsSync()) &&
+        !Directory(p.join(root, relative)).existsSync()) {
+      plan.messages.add(
         'Note: $relative does not exist yet. Adopt a knowledge bundle before '
         'using the tools.',
       );
     }
-    if (hooks) await _writeHooks(project, relative);
-    if (sessionHooks) await _writeSessionHooks(project);
+    if (hooks || sessionHooks) {
+      _planAgentHooks(plan, cleanup: hooks, startup: sessionHooks);
+    }
+    if (hooks) _planGitHooks(plan, relative);
+    final activation = hooks ? await _gitActivation(root) : null;
+    await plan.apply(() async {
+      if (hooks) {
+        final current = await _gitActivation(root);
+        if (current != activation) {
+          _fail('Git hooks configuration changed during setup. Retry setup.');
+        }
+        plan.verify();
+        if (activation == null) {
+          final set = await _run('git', [
+            '-C',
+            root,
+            'config',
+            'core.hooksPath',
+            '.githooks',
+          ]);
+          if (set.exitCode != 0) {
+            _fail('Could not set core.hooksPath. ${set.stderr}');
+          }
+          plan.messages.add(
+            'Enabled Git hooks for this clone (core.hooksPath=.githooks). '
+            'In other clones, run $_hookSetup',
+          );
+        } else {
+          plan.messages.add(activation);
+        }
+      }
+    });
     _out(
       'Commit .mcp.json to share the server. Claude Code asks you to approve '
       'project servers before first use.',
     );
   }
 
-  /// Installs context-only startup hooks. Grok ignores SessionStart stdout, so
-  /// its bootstrap uses the project instructions it reads at startup instead.
-  Future<void> _writeSessionHooks(String project) async {
-    final updates = <File, String>{};
+  /// Compose both edits in memory, including when cleanup removes the last
+  /// existing handler from a file that will also get a startup hook.
+  void _planAgentHooks(
+    _SetupPlan plan, {
+    required bool cleanup,
+    required bool startup,
+  }) {
     for (final (directory, filename, timeout) in [
       ('.claude', 'settings.json', 5),
       ('.codex', 'hooks.json', 5),
-      ('.gemini', 'settings.json', 5000),
+      if (startup) ('.gemini', 'settings.json', 5000),
     ]) {
-      final file = File(p.join(project, directory, filename));
-      var config = <String, Object?>{};
-      if (await file.exists()) {
-        final Object? decoded;
-        try {
-          decoded = jsonDecode(await file.readAsString());
-        } on FormatException {
-          throw WayfinderException(
-            'setup-failed',
-            '${file.path} is not valid JSON.',
-          );
-        }
-        if (decoded is! Map<String, Object?>) {
-          throw WayfinderException(
-            'setup-failed',
-            '${file.path} must contain a JSON object.',
-          );
-        }
-        config = decoded;
-      }
-      final hooks = config['hooks'] ?? <String, Object?>{};
+      final file = plan.read(p.join(directory, filename));
+      final config = file.json();
+      final hooks = config.containsKey('hooks')
+          ? config['hooks']
+          : <String, Object?>{};
       if (hooks is! Map<String, Object?>) {
-        throw WayfinderException(
-          'setup-failed',
-          '${file.path} hooks must be an object.',
-        );
+        if (!startup) continue;
+        _fail('${file.path} hooks must be an object.');
       }
-      final start = hooks['SessionStart'] ?? <Object?>[];
-      if (start is! List) {
-        throw WayfinderException(
-          'setup-failed',
-          '${file.path} SessionStart must be an array.',
-        );
-      }
-      // Preserve other handlers even when they share a group with ours.
-      final kept = <Object?>[];
-      for (final group in start) {
-        if (group case {'hooks': final List<Object?> handlers}) {
-          final remaining = [
-            for (final handler in handlers)
-              if (handler is! Map || handler['command'] != _sessionCommand)
-                handler,
-          ];
-          if (remaining.length == handlers.length) {
-            kept.add(group);
-          } else if (remaining.isNotEmpty) {
-            kept.add({...group, 'hooks': remaining});
+      var changed = false;
+      if (cleanup && directory != '.gemini' && hooks['Stop'] is List) {
+        final stop = hooks['Stop'] as List;
+        final kept = _withoutHandlers(stop, (handler) {
+          if (_legacyIndexHook(handler)) return true;
+          if (handler is Map &&
+              '${handler['command']}'.contains('wayfinder index ')) {
+            plan.messages.add('Kept a customized Stop hook in ${file.path}.');
           }
-        } else {
-          kept.add(group);
+          return false;
+        });
+        if (!_equal(stop, kept)) {
+          changed = true;
+          hooks.remove('Stop');
+          if (kept.isNotEmpty) hooks['Stop'] = kept;
         }
       }
-      config['hooks'] = {
-        ...hooks,
-        'SessionStart': [
-          ...kept,
-          {
-            'hooks': [
-              {
-                'type': 'command',
-                'command': _sessionCommand,
-                'timeout': timeout,
-              },
-            ],
-          },
-        ],
-      };
-      updates[file] = '${const JsonEncoder.withIndent('  ').convert(config)}\n';
+      if (startup) {
+        final start = hooks.containsKey('SessionStart')
+            ? hooks['SessionStart']
+            : <Object?>[];
+        if (start is! List) {
+          _fail('${file.path} SessionStart must be an array.');
+        }
+        const command = {'type': 'command', 'command': _sessionCommand};
+        final handler = {...command, 'timeout': timeout};
+        // The installer emits only standalone, unconditional groups.
+        // Moving a scoped command to a new group would widen its matcher.
+        final managed = {
+          'hooks': [handler],
+        };
+        final updated = [
+          for (final group in start)
+            if (!_equal(group, managed) &&
+                !_equal(group, {
+                  'hooks': [command],
+                }))
+              group,
+        ];
+        // Don't run the same command twice when a user has edited our
+        // timeout or given the handler its own group settings.
+        if (!updated.any(
+          (group) =>
+              group is Map &&
+              group['hooks'] is List &&
+              (group['hooks'] as List).any(
+                (item) =>
+                    item is Map &&
+                    item['type'] == 'command' &&
+                    item['command'] == _sessionCommand,
+              ),
+        )) {
+          updated.add(managed);
+        }
+        if (!_equal(start, updated)) {
+          changed = true;
+          hooks['SessionStart'] = updated;
+        }
+      }
+      if (changed) {
+        if (hooks.isEmpty) {
+          config.remove('hooks');
+        } else {
+          config['hooks'] = hooks;
+        }
+        if (config.isEmpty) {
+          file.after = null;
+        } else {
+          file.setJson(config);
+        }
+      }
     }
-    final instructions = File(p.join(project, 'AGENTS.md'));
-    final existing = await instructions.exists()
-        ? await instructions.readAsString()
-        : '';
-    final block = '$_routingStart\n$wayfinderSessionContext\n$_routingEnd';
-    final start = existing.indexOf(_routingStart);
-    final end = existing.indexOf(_routingEnd);
-    if (start >= 0 && end >= start) {
-      updates[instructions] = existing.replaceRange(
-        start,
-        end + _routingEnd.length,
-        block,
-      );
-    } else if (start >= 0 || end >= 0) {
-      throw const WayfinderException(
-        'setup-failed',
-        'AGENTS.md contains an incomplete Wayfinder session block.',
-      );
+    if (!startup) return;
+    final instructions = plan.read('AGENTS.md');
+    final existing = instructions.after ?? '';
+    const block = '$_routingStart\n$wayfinderSessionContext\n$_routingEnd';
+    if (existing.contains(_routingStart) || existing.contains(_routingEnd)) {
+      if (_routingStart.allMatches(existing).length != 1 ||
+          _routingEnd.allMatches(existing).length != 1 ||
+          !existing.replaceAll('\r\n', '\n').contains(block)) {
+        _fail(
+          'AGENTS.md contains an incomplete or edited Wayfinder session block.',
+        );
+      }
     } else {
       final separator = existing.isEmpty || existing.endsWith('\n\n')
           ? ''
           : existing.endsWith('\n')
           ? '\n'
           : '\n\n';
-      updates[instructions] = '$existing$separator$block\n';
+      instructions.after = '$existing$separator$block\n';
     }
-    // Parse all existing startup configuration before replacing any of it.
-    for (final update in updates.entries) {
-      await update.key.parent.create(recursive: true);
-      await update.key.writeAsString(update.value);
-    }
-    _out(
+    plan.messages.add(
       'Configured session context for Claude, Codex and Gemini; '
       'AGENTS.md supplies startup instructions for Grok. '
       'Review and trust the hooks in each client before use.',
     );
   }
 
-  /// Refreshes the index after git changes that touch the bundle. Agent Stop
-  /// hooks are not used: they fired after every turn in every workspace, and a
-  /// new worktree has no index, so each one re-embedded the whole bundle.
-  /// Search reports a stale index, and the MCP `index` tool refreshes it.
-  Future<void> _writeHooks(String project, String bundle) async {
-    for (final settings in [
-      p.join(project, '.claude', 'settings.json'),
-      p.join(project, '.codex', 'hooks.json'),
-    ]) {
-      await _removeStopHooks(File(settings));
-    }
-    // Git runs these hooks from the top of the working tree. Each exits unless
-    // the change touched the bundle: a new clone or worktree has no index to
-    // refresh, and indexing it would re-embed the whole bundle.
-    String quote(String value) => "'${value.replaceAll("'", r"'\''")}'";
-    final quoted = quote(bundle);
-    final unchangedSinceOrigHead =
-        'git diff --quiet ORIG_HEAD HEAD -- $quoted 2>/dev/null && exit 0\n';
-    for (final (name, change, guard) in [
-      ('post-merge', 'a pull or merge', unchangedSinceOrigHead),
-      (
-        'post-checkout',
-        'a checkout',
-        '[ "\$3" = 1 ] || exit 0\n'
-            'case "\$1" in *[!0]*) ;; *) exit 0 ;; esac\n'
-            'git diff --quiet "\$1" "\$2" -- $quoted && exit 0\n',
-      ),
-      ('post-rewrite', 'a rebase or amend', unchangedSinceOrigHead),
-    ]) {
-      final hook = File(p.join(project, '.githooks', name));
-      await hook.parent.create(recursive: true);
-      await hook.writeAsString(
-        '#!/bin/sh\n'
-        '# Refresh the Wayfinder index when $change changed the bundle.\n'
-        'command -v wayfinder >/dev/null 2>&1 || exit 0\n'
-        '$guard'
-        'wayfinder index $quoted --detach >/dev/null 2>&1 || true\n',
-      );
-      if (!Platform.isWindows) await _run('chmod', ['+x', hook.path]);
-    }
-    _out('Configured index refresh hooks for git (.githooks/).');
-    await _enableGitHooks(project);
-  }
-
-  /// Removes the Stop hooks earlier releases added, preserving every other
-  /// setting and hook. A file left empty is deleted.
-  Future<void> _removeStopHooks(File file) async {
-    if (!await file.exists()) return;
-    final Object? decoded;
-    try {
-      decoded = jsonDecode(await file.readAsString());
-    } on FormatException {
-      throw WayfinderException(
-        'setup-failed',
-        '${file.path} is not valid JSON.',
-      );
-    }
-    if (decoded is! Map<String, Object?>) {
-      throw WayfinderException(
-        'setup-failed',
-        '${file.path} must contain a JSON object.',
-      );
-    }
-    if (decoded case {
-      'hooks':
-          final Map<String, Object?> hooks &&
-          {'Stop': final List<Object?> stop},
-    }) {
-      var changed = false;
-      final kept = <Object?>[];
-      for (final group in stop) {
-        if (group is! Map || group['hooks'] is! List) {
-          kept.add(group);
+  List<Object?> _withoutHandlers(
+    List<Object?> groups,
+    bool Function(Object?) remove,
+  ) {
+    final kept = <Object?>[];
+    for (final group in groups) {
+      if (group case {'hooks': final List<Object?> handlers}) {
+        final remaining = handlers.where((entry) => !remove(entry)).toList();
+        if (remaining.length != handlers.length) {
+          if (remaining.isNotEmpty) {
+            kept.add({...group, 'hooks': remaining});
+          } else if (group.length != 1) {
+            // Dropping the last handler would also discard user group settings.
+            kept.add(group);
+          }
           continue;
         }
-        final handlers = group['hooks'] as List;
-        final remainingHandlers = [
-          for (final entry in handlers)
-            if (!_isLegacyIndexHook(entry)) entry,
-        ];
-        if (remainingHandlers.length == handlers.length) {
-          kept.add(group);
-        } else {
-          changed = true;
-          if (remainingHandlers.isNotEmpty) {
-            kept.add({...group, 'hooks': remainingHandlers});
-          }
-        }
       }
-      if (!changed) return;
-      final remaining = {...hooks}..remove('Stop');
-      if (kept.isNotEmpty) remaining['Stop'] = kept;
-      final config = {...decoded}..remove('hooks');
-      if (remaining.isNotEmpty) config['hooks'] = remaining;
-      if (config.isEmpty) {
-        await file.delete();
-        return;
-      }
-      await file.writeAsString(
-        '${const JsonEncoder.withIndent('  ').convert(config)}\n',
-      );
+      kept.add(group);
     }
+    return kept;
   }
 
-  /// Only commands emitted by the old Stop-hook installer belong to us;
-  /// mentioning an index command in another handler does not make it ours.
-  static bool _isLegacyIndexHook(Object? entry) => switch (entry) {
-    {'type': 'command', 'command': final String command} => const [
-      'cd "\$CLAUDE_PROJECT_DIR" && wayfinder index ',
-      'cd "\$(git rev-parse --show-toplevel 2>/dev/null || pwd)" && '
-          'wayfinder index ',
-    ].any(command.startsWith),
-    _ => false,
-  };
+  // The old installer interpolated bundle paths without quoting. Only a
+  // single unambiguous path argument and the original suffixes are ours.
+  static bool _legacyIndexHook(Object? entry) {
+    if (entry case {'type': 'command', 'command': final String command}) {
+      const claude = r'cd "$CLAUDE_PROJECT_DIR" && wayfinder index ';
+      const codex =
+          r'cd "$(git rev-parse --show-toplevel 2>/dev/null || pwd)" && wayfinder index ';
+      for (final (prefix, suffix, field, value) in [
+        (claude, ' --detach', 'async', true),
+        (codex, ' --detach --output=json', 'timeout', 10),
+        (codex, ' --detach --output=json || printf "{}"', 'timeout', 10),
+      ]) {
+        if (command.startsWith(prefix) &&
+            command.length > prefix.length + suffix.length &&
+            command.endsWith(suffix) &&
+            (entry.length == 2 || entry.length == 3 && entry[field] == value)) {
+          final path = command.substring(
+            prefix.length,
+            command.length - suffix.length,
+          );
+          return _simpleBundle(path);
+        }
+      }
+    }
+    return false;
+  }
 
-  /// Points this clone at .githooks unless another hooks path is configured.
-  Future<void> _enableGitHooks(String project) async {
-    final ProcessResult current;
+  static bool _simpleBundle(String path) =>
+      RegExp(r'^[a-zA-Z0-9_.][a-zA-Z0-9_./-]*$').hasMatch(path) &&
+      !path.split('/').contains('..') &&
+      p.posix.normalize(path) == path;
+
+  void _planGitHooks(_SetupPlan plan, String bundle) {
+    final quoted = "'${bundle.replaceAll("'", r"'\''")}'";
+    for (final (name, change) in [
+      ('post-merge', 'a pull or merge'),
+      ('post-checkout', 'a checkout'),
+      ('post-rewrite', 'a rebase or amend'),
+    ]) {
+      String script(
+        String argument, {
+        bool legacy = false,
+        bool unguarded = false,
+      }) {
+        final sinceMerge =
+            'git diff --quiet ORIG_HEAD HEAD -- $argument 2>/dev/null && exit 0\n';
+        final guard = switch (name) {
+          'post-checkout' =>
+            '[ "\$3" = 1 ] || exit 0\n'
+                'case "\$1" in *[!0]*) ;; *) exit 0 ;; esac\n'
+                'git diff --quiet "\$1" "\$2" -- $argument && exit 0\n',
+          'post-rewrite' when !legacy =>
+            'if [ "\$1" = amend ]; then\n'
+                '  read -r old new rest || exit 0\n'
+                '  git diff --quiet "\$old" "\$new" -- $argument && exit 0\n'
+                'else\n'
+                '  $sinceMerge'
+                'fi\n',
+          _ => sinceMerge,
+        };
+        return '#!/bin/sh\n'
+            '# Refresh the Wayfinder index when $change changed the bundle.\n'
+            'command -v wayfinder >/dev/null 2>&1 || exit 0\n'
+            '${unguarded ? '' : guard}'
+            'wayfinder index $argument --detach >/dev/null 2>&1 || true\n';
+      }
+
+      final hook = plan.read(p.join('.githooks', name));
+      final expected = script(quoted);
+      if (hook.after != null &&
+          !{
+            expected,
+            script(quoted, legacy: true),
+            if (_simpleBundle(bundle)) ...[
+              script(bundle, legacy: true),
+              script(bundle, unguarded: true),
+            ],
+          }.contains(hook.after)) {
+        _fail(
+          'Refusing to replace unmanaged hook ${hook.path}. '
+          'Move it aside or run setup without --hooks.',
+        );
+      }
+      hook.after = expected;
+      hook.executable = !Platform.isWindows;
+    }
+    plan.messages.add('Configured index refresh hooks for git (.githooks/).');
+  }
+
+  /// Returns a reason to leave Git alone, or null to enable the new hooks.
+  Future<String?> _gitActivation(String project) async {
     try {
-      current = await _run('git', [
+      final root = await _run('git', [
+        '-C',
+        project,
+        'rev-parse',
+        '--show-prefix',
+      ]);
+      if (root.exitCode != 0) {
+        return 'Git worktree unavailable. Once you have a worktree, rerun $_hookSetup';
+      }
+      if ('${root.stdout}'.replaceFirst(RegExp(r'\r?\n$'), '').isNotEmpty) {
+        return 'Nested project: left core.hooksPath unchanged. Run setup --hooks '
+            'at the Git root with --bundle=<project>/<bundle>, or index explicitly.';
+      }
+      final current = await _run('git', [
         '-C',
         project,
         'config',
         '--get',
         'core.hooksPath',
       ]);
+      if (current.exitCode == 1) {
+        // A new core.hooksPath would also turn off every default Git
+        // hook, including those shared across linked worktrees.
+        final result = await _run('git', [
+          '-C',
+          project,
+          'rev-parse',
+          '--git-path',
+          'hooks',
+        ]);
+        if (result.exitCode != 0) {
+          _fail('Cannot locate the default Git hooks. ${result.stderr}');
+        }
+        final location = '${result.stdout}'.replaceFirst(RegExp(r'\r?\n$'), '');
+        final hooks = Directory(
+          p.join(project, location.isEmpty ? '.git/hooks' : location),
+        );
+        final type = _type(hooks.path);
+        if (type == FileSystemEntityType.notFound) return null;
+        if (type != FileSystemEntityType.directory ||
+            hooks
+                .listSync(followLinks: false)
+                .any(
+                  (entry) =>
+                      !entry.path.endsWith('.sample') &&
+                      (entry is Link ||
+                          entry is File &&
+                              (Platform.isWindows ||
+                                  entry.statSync().mode & 0x49 != 0)),
+                )) {
+          return 'Kept existing Git hooks in ${hooks.path}. Call the corresponding '
+              '.githooks/ scripts from those hooks to refresh the index.';
+        }
+        return null;
+      }
+      if (current.exitCode != 0) {
+        _fail('Cannot inspect core.hooksPath. ${current.stderr}');
+      }
+      final path = '${current.stdout}'.trimRight();
+      if (path == '.githooks') return 'Git hooks already enabled.';
+      return 'Note: core.hooksPath is $path; call .githooks/ from those hooks to '
+          'refresh the index.';
     } on ProcessException {
-      _out(
-        'Git is unavailable; enable the hooks with git config core.hooksPath .githooks.',
-      );
-      return;
+      return 'Git is unavailable. Once Git is available, rerun $_hookSetup';
     }
-    final path = '${current.stdout}'.trim();
-    if (path == '.githooks') return;
-    if (path.isNotEmpty) {
-      _out(
-        'Note: core.hooksPath is $path; call .githooks/ from those hooks to '
-        'refresh the index.',
-      );
-      return;
-    }
-    final set = await _run('git', [
-      '-C',
-      project,
-      'config',
-      'core.hooksPath',
-      '.githooks',
-    ]);
-    _out(
-      set.exitCode == 0
-          ? 'Enabled the git hooks for this clone (core.hooksPath=.githooks). '
-                'Each clone runs git config core.hooksPath .githooks once.'
-          : 'Run git config core.hooksPath .githooks to enable the git hooks.',
-    );
   }
 
   Future<List<String>> _bundledSkills() async {
@@ -630,6 +673,267 @@ class AgentSetup {
             await File(p.join(entry.path, skillMarker)).exists())
           p.basename(entry.path),
     ]..sort();
+  }
+}
+
+Never _fail(String message) =>
+    throw WayfinderException('setup-failed', message);
+
+bool _equal(Object? left, Object? right) {
+  if (left is Map && right is Map) {
+    return left.length == right.length &&
+        left.keys.every(
+          (key) => right.containsKey(key) && _equal(left[key], right[key]),
+        );
+  }
+  if (left is List && right is List) {
+    if (left.length != right.length) return false;
+    for (var i = 0; i < left.length; i++) {
+      if (!_equal(left[i], right[i])) return false;
+    }
+    return true;
+  }
+  return left == right;
+}
+
+FileSystemEntityType _type(String path) =>
+    FileSystemEntity.typeSync(path, followLinks: false);
+
+void _checkDirectory(String path) {
+  final type = _type(path);
+  if (type == FileSystemEntityType.notFound) {
+    final parent = p.dirname(path);
+    if (parent != path) _checkDirectory(parent);
+    return;
+  }
+  if (type != FileSystemEntityType.directory ||
+      !p.equals(Directory(path).resolveSymbolicLinksSync(), path)) {
+    _fail('Expected an unlinked directory at $path.');
+  }
+}
+
+typedef _Snapshot = ({String text, int mode});
+
+/// Only setup's known UTF-8 text files participate. Reject a BOM on a hook
+/// as an edit and preserve it on other files, including changed documents.
+_Snapshot? _snapshot(File file) {
+  _checkDirectory(file.parent.path);
+  final type = _type(file.path);
+  if (type == FileSystemEntityType.notFound) return null;
+  if (type != FileSystemEntityType.file) {
+    _fail('Expected an unlinked regular file at ${file.path}.');
+  }
+  final bytes = file.readAsBytesSync();
+  final bom =
+      bytes.length >= 3 &&
+      bytes[0] == 0xef &&
+      bytes[1] == 0xbb &&
+      bytes[2] == 0xbf;
+  try {
+    return (
+      text: '${bom ? '\ufeff' : ''}${utf8.decode(bytes)}',
+      mode: file.statSync().mode,
+    );
+  } on FormatException {
+    _fail('${file.path} is not valid UTF-8.');
+  }
+}
+
+class _SetupFile {
+  _SetupFile(this.file) : before = _snapshot(file);
+  final File file;
+  String get path => file.path;
+  final _Snapshot? before;
+  late String? after = before?.text;
+  bool executable = false;
+  bool get changed =>
+      before?.text != after || (executable && (before!.mode & 0x40) == 0);
+
+  Map<String, Object?> json() {
+    if (after == null) return {};
+    try {
+      final text = after!;
+      final decoded = jsonDecode(
+        text.startsWith('\ufeff') ? text.substring(1) : text,
+      );
+      if (decoded is! Map<String, Object?>) {
+        _fail('$path must contain a JSON object.');
+      }
+      return decoded;
+    } on FormatException {
+      _fail('$path is not valid JSON.');
+    }
+  }
+
+  void setJson(Map<String, Object?> config) {
+    final bom = before?.text.startsWith('\ufeff') == true ? '\ufeff' : '';
+    after = '$bom${const JsonEncoder.withIndent('  ').convert(config)}\n';
+  }
+
+  Directory? scratch;
+  File get backup => File(p.join(scratch!.path, 'before'));
+  File get staged => File(p.join(scratch!.path, 'after'));
+  _Snapshot? written;
+  bool applied = false;
+  bool retain = false;
+
+  void check() {
+    if (_snapshot(file) != (applied ? written : before)) {
+      _fail('$path changed during setup. Retry setup.');
+    }
+  }
+
+  // A restrictive umask can strip group or other bits during File.copy.
+  // Restore them only on our private copy, never on the live destination.
+  Future<void> _copy(File target, RunProcess run) async {
+    file.copySync(target.path);
+    final mode = before!.mode;
+    if (!Platform.isWindows && target.statSync().mode != mode) {
+      final result = await run('chmod', [
+        (mode & 0x1ff).toRadixString(8),
+        target.path,
+      ]);
+      if (result.exitCode != 0 || _snapshot(target) != before) {
+        _fail('Could not preserve permissions for $path.');
+      }
+      check();
+    }
+  }
+
+  Future<void> apply(RunProcess run) async {
+    check();
+    if (!changed) return;
+    scratch = file.parent.createTempSync('.wayfinder-setup-');
+    if (before != null) await _copy(backup, run);
+    if (after != null) {
+      // Copy first so settings and instructions keep their permissions.
+      if (before != null) await _copy(staged, run);
+      staged.writeAsStringSync(after!);
+      if (executable) {
+        final chmod = await run('chmod', ['+x', staged.path]);
+        if (chmod.exitCode != 0) {
+          _fail('Could not make $path executable. ${chmod.stderr}');
+        }
+      }
+      written = _snapshot(staged);
+      if (written?.text != after) _fail('Staged contents changed for $path.');
+    }
+    if (before != null && _snapshot(backup) != before) {
+      _fail('Could not save a matching backup for $path.');
+    }
+    check();
+    if (after == null) {
+      file.deleteSync();
+    } else {
+      staged.renameSync(path);
+    }
+    applied = true;
+  }
+
+  void undo() {
+    if (!applied) return;
+    check();
+    if (before == null) {
+      file.deleteSync();
+    } else {
+      if (_snapshot(backup) != before) _fail('Backup changed for $path.');
+      backup.renameSync(path);
+    }
+  }
+
+  void discard() {
+    if (scratch == null || retain) return;
+    _checkDirectory(file.parent.path);
+    _checkDirectory(scratch!.path);
+    if (_type(staged.path) == FileSystemEntityType.file &&
+        _snapshot(staged)?.text == after) {
+      staged.deleteSync();
+    }
+    if (_type(backup.path) == FileSystemEntityType.file &&
+        _snapshot(backup) == before) {
+      backup.deleteSync();
+    }
+    scratch!.deleteSync();
+  }
+}
+
+/// Preflight every input, publish only changed files, then activate Git last.
+/// A later failure rolls back independent files only while their installed
+/// bytes and permissions still match. Keep backups on incomplete recovery.
+class _SetupPlan {
+  _SetupPlan(this.root, this.run, this.out);
+  final String root;
+  final RunProcess run;
+  final void Function(String) out;
+  final messages = <String>[];
+  final files = <_SetupFile>[];
+
+  _SetupFile read(String relative) {
+    final file = _SetupFile(File(p.join(root, relative)));
+    files.add(file);
+    return file;
+  }
+
+  void verify() {
+    for (final file in files) {
+      file.check();
+    }
+  }
+
+  Future<void> apply(Future<void> Function() activate) async {
+    final created = <Directory>[];
+    try {
+      verify();
+      for (final file in files) {
+        final parent = file.file.parent;
+        if (file.changed &&
+            _type(parent.path) == FileSystemEntityType.notFound) {
+          _checkDirectory(parent.path);
+          parent.createSync();
+          created.add(parent);
+        }
+        await file.apply(run);
+      }
+      verify();
+      await activate();
+    } catch (error) {
+      final partial = <String>[];
+      for (final file in files.reversed) {
+        try {
+          file.undo();
+        } catch (_) {
+          file.retain = file.before != null;
+          partial.add(
+            file.retain
+                ? '${file.path} (backup ${file.backup.path})'
+                : file.path,
+          );
+        }
+      }
+      if (partial.isNotEmpty) {
+        _fail('$error Partial setup: could not restore ${partial.join(', ')}.');
+      }
+      rethrow;
+    } finally {
+      for (final file in files) {
+        try {
+          file.discard();
+        } catch (_) {
+          out('Check temporary setup files in ${file.scratch?.path}.');
+        }
+      }
+      for (final directory in created.reversed) {
+        try {
+          if (_type(directory.path) == FileSystemEntityType.directory &&
+              directory.listSync(followLinks: false).isEmpty) {
+            directory.deleteSync();
+          }
+        } on FileSystemException {
+          out('Check setup directory ${directory.path}.');
+        }
+      }
+    }
+    messages.forEach(out);
   }
 }
 

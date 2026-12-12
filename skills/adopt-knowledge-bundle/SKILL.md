@@ -54,9 +54,17 @@ Add/update [the instruction blocks](./SEEDING.md#agent-instructions) under
 Profile’s additions. Preserve user edits
 and other blocks; avoid duplicates. `CLAUDE.md` imports `@AGENTS.md`.
 
-Run `wayfinder setup --hooks` and include its `.mcp.json`/`.githooks/` changes.
-If `setup --help` lacks `--hooks`, skip it and report that. If old docs remain,
-state which home governs which material; seeding does not migrate them.
+Choose the setup that matches the intended MCP scope.
+
+- For `knowledge/` at the Git root, run `wayfinder setup --hooks`.
+- For a custom layout with project-wide MCP, run `wayfinder setup`, then
+  `wayfinder index <bundle>` after edits. Default hooks target `knowledge/`.
+- Only for single-bundle MCP, use `wayfinder setup --bundle=<bundle> --hooks`
+  at the Git root. This selects the same bundle for the server and Git hooks.
+
+Review changes to `.mcp.json` and any generated hooks. Preserve existing
+custom hooks. Report unavailable flags and any need to index explicitly.
+If other docs remain, say which home governs which material.
 
 ## 6. Validate and review
 

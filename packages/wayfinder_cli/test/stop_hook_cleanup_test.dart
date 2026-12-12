@@ -6,6 +6,63 @@ import 'package:wayfinder_cli/src/agent_setup.dart';
 
 void main() {
   for (final relative in ['.claude/settings.json', '.codex/hooks.json']) {
+    test(
+      'preserves customized legacy commands and group settings: $relative',
+      () async {
+        final root = await Directory.systemTemp.createTemp(
+          'wayfinder-custom-stop-',
+        );
+        addTearDown(() => root.delete(recursive: true));
+        final settings = File('${root.path}/$relative');
+        await settings.parent.create(recursive: true);
+        final prefix = relative.startsWith('.claude')
+            ? r'cd "$CLAUDE_PROJECT_DIR" && wayfinder index '
+            : r'cd "$(git rev-parse --show-toplevel 2>/dev/null || pwd)" && wayfinder index ';
+        final suffix = relative.startsWith('.claude')
+            ? ' --detach'
+            : ' --detach --output=json || printf "{}"';
+        final exact = {
+          'type': 'command',
+          'command': '${prefix}knowledge$suffix',
+        };
+        final original = jsonEncode({
+          'hooks': {
+            'Stop': [
+              {
+                'hooks': [
+                  {
+                    'type': 'command',
+                    'command': '${prefix}knowledge --force && echo mine',
+                  },
+                  {
+                    'type': 'command',
+                    'command': '${prefix}knowledge$suffix && echo mine',
+                  },
+                  {
+                    'type': 'command',
+                    'command': '${prefix}knowledge && echo mine$suffix',
+                  },
+                  {...exact, 'timeout': 12},
+                  {'type': 'command', 'command': prefix.trimRight() + suffix},
+                ],
+              },
+              {
+                'matcher': 'custom',
+                'hooks': [exact],
+              },
+            ],
+          },
+        });
+        settings.writeAsStringSync(original);
+        final output = <String>[];
+        await AgentSetup(
+          out: output.add,
+        ).configureProject(root.path, hooks: true);
+        expect(settings.readAsStringSync(), original);
+        expect(output, contains(contains('customized Stop')));
+      },
+    );
+
     test('preserves unrelated handlers in a mixed Stop group: $relative', () async {
       final root = await Directory.systemTemp.createTemp(
         'wayfinder-stop-test-',
