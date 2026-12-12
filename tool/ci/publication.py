@@ -30,10 +30,48 @@ class WorkspacePackage(NamedTuple):
     dependencies: dict[str, str]
 
 
+def _block(text: str, key: str) -> list[str]:
+    """Read a plain top-level block. Never interpret unknown syntax as an empty block."""
+    lines = []
+    active = None
+    found = False
+    for line in text.splitlines():
+        if not line.strip() or line.lstrip().startswith('#'):
+            continue
+        line = re.sub(r'[ \t]+#.*$', '', line).rstrip()
+        if line[0].isspace():
+            if active is None:
+                raise ValueError('Expected an unindented top-level pubspec key.')
+            if active:
+                lines.append(line)
+            continue
+        field = re.fullmatch(r'([a-z][a-z0-9_]*):(?:[ \t]+(.*))?', line)
+        if not field:
+            raise ValueError(f'Expected plain top-level pubspec key: {line}')
+        active = field[1] == key
+        if active:
+            if found or field[2]:
+                raise ValueError(f'Expected a single block for {key}: {line}')
+            found = True
+    return lines
+
+
 def dependencies(text: str) -> dict[str, str]:
     """Each direct dependency and its inline constraint; "" for a map form."""
-    match = re.search(r'^dependencies:\n((?:[ \t]+.*\n|\n)*)', text, re.M)
-    return dict(re.findall(r'^  (\w+):[ \t]*(.*?)[ \t]*$', match[1], re.M)) if match else {}
+    result = {}
+    in_map = False
+    for line in _block(text, 'dependencies'):
+        if in_map and line.startswith('    '):
+            continue
+        entry = re.fullmatch(r'  ([a-z][a-z0-9_]*):(?:[ \t]+(.*))?', line)
+        if not entry or entry[1] in result:
+            raise ValueError(f'Unsupported or duplicate dependency: {line}')
+        constraint = entry[2] or ''
+        if constraint.startswith(('{', '[', '*', '&', '!', '>', '|')):
+            raise ValueError(f'Unsupported dependency constraint: {line}')
+        result[entry[1]] = constraint
+        in_map = not constraint
+    return result
 
 
 def unreleased(changelog: Path) -> bool:
@@ -51,11 +89,18 @@ def _version_entries(name: str) -> list:
         with urllib.request.urlopen(
             f'https://pub.dev/api/packages/{name}', timeout=30
         ) as response:
-            return json.load(response)['versions']
+            metadata = json.load(response)
     except urllib.error.HTTPError as error:
         if error.code == 404:
             return []
         raise
+    entries = metadata.get('versions') if isinstance(metadata, dict) else None
+    if not isinstance(entries, list) or any(
+        not isinstance(entry, dict) or not isinstance(entry.get('version'), str)
+        or not entry['version'].strip() for entry in entries
+    ):
+        raise ValueError(f'Invalid pub.dev versions response for {name}.')
+    return entries
 
 
 def listed_versions(name: str) -> set[str]:
@@ -73,16 +118,21 @@ def published_versions(name: str) -> set[str]:
 
 
 def workspace_packages(root: Path, *, read_text=Path.read_text) -> dict[str, WorkspacePackage]:
-    members = re.findall(r'^  - (\S+)$', read_text(root / 'pubspec.yaml'), re.M)
     packages = {}
-    for member in members:
+    for line in _block(read_text(root / 'pubspec.yaml'), 'workspace'):
+        entry = re.fullmatch(r'  - ([\w.-]+(?:/[\w.-]+)*)', line)
+        if not entry or '..' in entry[1].split('/'):
+            raise ValueError(f'Unsupported workspace member: {line}')
+        member = entry[1]
         pubspec = root / member / 'pubspec.yaml'
         text = read_text(pubspec)
-        name = re.search(r'^name: (\S+)$', text, re.M)
-        version = re.search(r'^version: (\S+)$', text, re.M)
-        if not name or not version:
-            raise ValueError(f'Cannot read name/version from {pubspec}.')
-        packages[name[1]] = WorkspacePackage(member, version[1], dependencies(text))
+        names = re.findall(r'^name:[ \t]+(\w+)[ \t]*(?:#.*)?$', text, re.M)
+        versions = re.findall(r'^version:[ \t]+([\w.+-]+)[ \t]*(?:#.*)?$', text, re.M)
+        if len(names) != 1 or len(versions) != 1 or names[0] in packages:
+            raise ValueError(f'Cannot read unique name/version from {pubspec}.')
+        packages[names[0]] = WorkspacePackage(member, versions[0], dependencies(text))
+    if not packages:
+        raise ValueError('Expected a nonempty workspace block.')
     return packages
 
 

@@ -24,5 +24,12 @@ if [[ "$code" != 200 ]]; then
   echo "Unexpected pub.dev response for $package: $code" >&2
   exit 1
 fi
-published="$(jq -r --arg version "$version" '.versions | any(.version == $version)' "$work")"
+# An empty or ambiguous answer must never authorize an upload.
+published="$(jq -rs --arg version "$version" '
+  if length == 1 and (.[0].versions | type == "array") and
+     all(.[0].versions[]; .version | type == "string" and test("\\S"))
+  then .[0].versions | any(.version == $version)
+  else error("Invalid pub.dev versions response")
+  end
+' "$work")"
 echo "published=$published"

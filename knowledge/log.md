@@ -2,6 +2,8 @@
 
 ## 2026-12-12
 
+* **Update**: [Release Wayfinder](ways-of-working/release-wayfinder.md) Separate hosted publication from the paused three-platform distribution steps.
+
 * **Update**: [Keep published documents at their paths](ways-of-working/keep-published-documents-at-their-paths.md) Keep GitHub's contributor link pointing to the current guide.
 
 * **Update**: [Keep one living concept per subject](ways-of-working/keep-one-living-concept-per-subject.md) Match source IDs at the end of the line so an example cannot match itself or a longer ID.
