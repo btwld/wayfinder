@@ -344,6 +344,43 @@ void main() {
       await tester.pump(const Duration(milliseconds: 400));
     }
 
+    testWidgets('a hardware key shows focus after touch without moving', (
+      tester,
+    ) async {
+      final manager = FocusManager.instance;
+      final strategy = manager.highlightStrategy;
+      addTearDown(() => manager.highlightStrategy = strategy);
+      manager.highlightStrategy = FocusHighlightStrategy.automatic;
+      await _pump(tester, _scene());
+      await tester.tapAt(const Offset(4, 4));
+      await tester.pumpAndSettle();
+      BoxBorder? border() {
+        final box = tester.widget<DecoratedBox>(
+          find
+              .descendant(
+                of: find.byType(KnowledgeGraphCanvas),
+                matching: find.byWidgetPredicate(
+                  (widget) =>
+                      widget is DecoratedBox &&
+                      widget.position == DecorationPosition.foreground,
+                ),
+              )
+              .first,
+        );
+        return (box.decoration as BoxDecoration).border;
+      }
+
+      expect(manager.highlightMode, FocusHighlightMode.touch);
+      expect(border(), isNull);
+      await tester.sendKeyEvent(LogicalKeyboardKey.arrowUp);
+      await tester.pumpAndSettle();
+      expect(manager.highlightMode, FocusHighlightMode.traditional);
+      expect(border(), isNotNull);
+      await tester.tapAt(const Offset(4, 4));
+      await tester.pumpAndSettle();
+      expect(border(), isNull);
+    });
+
     testWidgets('Tab and arrows reveal a zoomed selection before opening it', (
       tester,
     ) async {

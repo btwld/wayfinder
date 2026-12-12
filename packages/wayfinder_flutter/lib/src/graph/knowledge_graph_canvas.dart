@@ -138,11 +138,17 @@ final class KnowledgeGraphCanvasState extends State<KnowledgeGraphCanvas>
   @override
   void initState() {
     super.initState();
+    FocusManager.instance.addHighlightModeListener(_highlightChanged);
     _rankLabels();
     _move.addListener(_stepMove);
     _move.addStatusListener((status) {
       if (status == AnimationStatus.completed) _viewSettled();
     });
+  }
+
+  void _highlightChanged(FocusHighlightMode mode) {
+    // Touch and keyboard can alternate without a focus or selection change.
+    if (_focusNode.hasFocus) setState(() {});
   }
 
   void _rankLabels() {
@@ -201,6 +207,7 @@ final class KnowledgeGraphCanvasState extends State<KnowledgeGraphCanvas>
   void dispose() {
     _viewport.dispose();
     _hover.dispose();
+    FocusManager.instance.removeHighlightModeListener(_highlightChanged);
     _focusNode.dispose();
     _clearLabels();
     _fade.dispose();
