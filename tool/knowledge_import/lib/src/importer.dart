@@ -85,6 +85,9 @@ final class KnowledgeImporter {
     }
     final root = await project.resolveSymbolicLinks();
     final writes = <({String path, String content, String? expected})>[];
+    // Compare both case mappings. Lowercase alone misses Greek final sigma.
+    String targetKey(String path) => path.toLowerCase().toUpperCase();
+
     final seenTargets = <String>{};
     for (final raw in (value['changes'] as List)) {
       if (raw is! Map<String, dynamic>)
@@ -101,13 +104,13 @@ final class KnowledgeImporter {
         );
       }
       final file = await _projectFile(root, relative, expected);
-      if (!seenTargets.add(file.path.toLowerCase())) {
+      if (!seenTargets.add(targetKey(file.path))) {
         throw FormatException('Duplicate change path: $relative');
       }
       writes.add((path: relative, content: content, expected: expected));
     }
     // Test every ancestor against the complete set, independent of input order.
-    final foldedRoot = root.toLowerCase();
+    final foldedRoot = targetKey(root);
     for (final target in seenTargets) {
       var parent = p.dirname(target);
       while (p.isWithin(foldedRoot, parent)) {
@@ -119,8 +122,7 @@ final class KnowledgeImporter {
         parent = p.dirname(parent);
       }
     }
-    final applied = <String>[];
-    for (final write in writes) {
+    for (final (index, write) in writes.indexed) {
       try {
         final file = await _projectFile(root, write.path, write.expected);
         await file.parent.create(recursive: true);
@@ -130,9 +132,9 @@ final class KnowledgeImporter {
         await temporary.create(exclusive: true);
         await temporary.writeAsString(write.content, flush: true);
         await temporary.rename(file.path);
-        applied.add(write.path);
       } on Exception catch (error) {
-        if (applied.isEmpty) rethrow;
+        if (index == 0) rethrow;
+        final applied = writes.take(index).map((entry) => entry.path);
         throw FileSystemException(
           'Partial apply. Already wrote ${applied.join(', ')}. $error',
           write.path,

@@ -38,6 +38,9 @@ void main() {
     ['a/b', 'a'],
     ['a', './A/b'],
     ['A/b', 'a'],
+    ['ΟΣ', 'ος/sub.md'],
+    ['ος/sub.md', 'ΟΣ'],
+    ['ος', 'ΟΣ'],
     ['directory'],
     ['parent/b'],
   ]) {
@@ -125,11 +128,13 @@ void main() {
           },
         ),
         throwsA(
-          isA<FileSystemException>().having(
-            (e) => e.toString(),
-            'detail',
-            allOf(contains('first'), contains('last'), contains(failure)),
-          ),
+          isA<FileSystemException>()
+              .having((e) => e.path, 'failed target', 'last')
+              .having(
+                (e) => e.message,
+                'saved paths and cause',
+                allOf(contains('Already wrote first.'), contains(failure)),
+              ),
         ),
       );
       expect(first.readAsStringSync(), 'saved');
