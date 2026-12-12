@@ -14,7 +14,7 @@ import '../tool/src/knowledge_case_evaluation.dart';
 void main() {
   final model = defaultEmbeddingModelFile();
   test(
-    'strict oversized recovery embeds losslessly and reopens persistent retrieval',
+    'strict oversized recovery embeds losslessly and retrieves saved lines',
     () async {
       final embedder = await LlamaEmbedder.open(
         modelFile: model,
@@ -85,59 +85,47 @@ void main() {
           lessThanOrEqualTo(embedder.model.maxTokens),
         );
       }
-      final database = '${temp.path}/database';
-      final store = ObjectBoxStore.open(database);
-      try {
-        final writer = KnowledgeIndex(
-          store: store,
-          embedder: embedder,
-          includeContext: true,
-          countTokens: embedder.countTokens,
-          maxTokens: embedder.model.maxTokens,
-        );
-        expect(
-          (await writer.synchronize(original)).embeddedChunks,
-          fitted.chunks.length,
-        );
-        expect(embedder.truncatedInputs, 0);
-      } finally {
-        await store.close();
-      }
-      final savedFile = File('${temp.path}/snapshot.json');
-      await savedFile.writeAsString(jsonEncode(fitted.toMap()));
+      final store = MemoryStore();
+      addTearDown(store.close);
+      final writer = KnowledgeIndex(
+        store: store,
+        embedder: embedder,
+        includeContext: true,
+        countTokens: embedder.countTokens,
+        maxTokens: embedder.model.maxTokens,
+      );
+      expect(
+        (await writer.synchronize(original)).embeddedChunks,
+        fitted.chunks.length,
+      );
+      expect(embedder.truncatedInputs, 0);
       final saved = KnowledgeSnapshot.fromMap(
         Map<String, Object?>.from(
-          jsonDecode(await savedFile.readAsString()) as Map,
+          jsonDecode(jsonEncode(fitted.toMap())) as Map,
         ),
       );
       expect(
         saved.diagnostics.map((d) => d.toJson()),
         fitted.diagnostics.map((d) => d.toJson()),
       );
-      final reopened = ObjectBoxStore.open(database);
-      try {
-        final reader = KnowledgeIndex.fromSnapshot(
-          snapshot: saved,
-          store: reopened,
-          embedder: embedder,
-          includeContext: true,
+      final reader = KnowledgeIndex.fromSnapshot(
+        snapshot: saved,
+        store: store,
+        embedder: embedder,
+        includeContext: true,
+      );
+      for (final (query, path, passage) in [
+        ('How do I reset my password?', 'recovery.md', 'Reset your password'),
+        ('Will it rain this weekend?', 'weather.md', 'Rain is forecast'),
+      ]) {
+        final hit = (await reader.search(query)).matches.first.chunk;
+        expect(hit.sourcePath, path);
+        expect(hit.content, contains(passage));
+        expect(
+          sources[path]!.replaceAll('\r\n', '\n').split('\n')[hit.lineStart -
+              1],
+          contains(passage),
         );
-        for (final (query, path, passage) in [
-          ('How do I reset my password?', 'recovery.md', 'Reset your password'),
-          ('Will it rain this weekend?', 'weather.md', 'Rain is forecast'),
-        ]) {
-          final hits = await reader.search(query);
-          expect(hits.matches.first.chunk.sourcePath, path);
-          expect(hits.matches.first.chunk.content, contains(passage));
-          final hit = hits.matches.first.chunk;
-          expect(
-            sources[path]!.replaceAll('\r\n', '\n').split('\n')[hit.lineStart -
-                1],
-            contains(passage),
-          );
-        }
-      } finally {
-        await reopened.close();
       }
       for (final path in sources.keys) {
         expect(await File('${bundle.path}/$path').readAsBytes(), bytes[path]);

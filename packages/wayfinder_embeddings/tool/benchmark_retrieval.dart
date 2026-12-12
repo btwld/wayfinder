@@ -9,19 +9,30 @@ import 'package:wayfinder_embeddings/okf_knowledge.dart';
 import 'package:wayfinder_embeddings/wayfinder_embeddings.dart';
 
 import 'src/benchmark_models.dart';
+import 'src/metric_baseline.dart';
 
 /// One isolated dense retrieval run. The orchestrator owns process/build timing.
-Future<void> main(List<String> args) async {
+Future<void> main(List<String> args) => runBenchmark(args);
+
+Future<void> runBenchmark(
+  List<String> args, {
+  Map<String, BaseStore Function(String)> additionalStores = const {},
+  String fixture = 'fixtures/embedding_comparison',
+}) async {
+  final stores = <String, BaseStore Function(String)>{
+    'memory': (_) => MemoryStore(),
+    ...additionalStores,
+  };
   final total = Stopwatch()..start();
   final parser = ArgParser()
     ..addOption('arm', defaultsTo: 'dense', help: 'Dense retrieval only.')
-    ..addOption('store', allowed: ['memory', 'objectbox'], defaultsTo: 'memory')
+    ..addOption('store', allowed: stores.keys, defaultsTo: 'memory')
     ..addOption(
       'split',
       allowed: ['development', 'test'],
       defaultsTo: 'development',
     )
-    ..addOption('fixture', defaultsTo: 'fixtures/embedding_comparison')
+    ..addOption('fixture', defaultsTo: fixture)
     ..addOption('database', mandatory: true)
     ..addOption('output', mandatory: true)
     ..addOption('iterations', defaultsTo: '1000')
@@ -31,6 +42,15 @@ Future<void> main(List<String> args) async {
       defaultsTo: localEmbeddingModel.id,
     )
     ..addOption('model-file')
+    ..addOption(
+      'baseline',
+      help: 'Baseline file of judged metrics per split to check against.',
+    )
+    ..addFlag(
+      'update-baseline',
+      negatable: false,
+      help: 'Write the measured split to --baseline instead of checking.',
+    )
     ..addFlag('verify-token-budget', negatable: false);
   final options = parser.parse(args);
   final arm = options.option('arm')!;
@@ -50,13 +70,16 @@ Future<void> main(List<String> args) async {
       'Experimental models require an explicit --model-file.',
     );
   }
-  final fixture = options.option('fixture')!;
-  final sourceText = await File('$fixture/sources.json').readAsString();
+  final baseline = options.option('baseline');
+  if (options.flag('update-baseline') && baseline == null) {
+    throw ArgumentError('--update-baseline requires --baseline.');
+  }
+  final fixturePath = options.option('fixture')!;
+  final sourceText = await File('$fixturePath/sources.json').readAsString();
   final sources = (jsonDecode(sourceText) as Map<String, dynamic>)
       .cast<String, String>();
-  final data =
-      jsonDecode(await File('$fixture/queries.json').readAsString())
-          as Map<String, dynamic>;
+  final queryText = await File('$fixturePath/queries.json').readAsString();
+  final data = jsonDecode(queryText) as Map<String, dynamic>;
   final rows = (data['queries'] as List<dynamic>)
       .cast<Map<String, dynamic>>()
       .where((row) => row['split'] == options.option('split'))
@@ -71,9 +94,7 @@ Future<void> main(List<String> args) async {
   watch.reset();
   try {
     final store = MeasuredStore(
-      options.option('store') == 'memory'
-          ? MemoryStore()
-          : ObjectBoxStore.open(options.option('database')!),
+      stores[options.option('store')]!(options.option('database')!),
     );
     final storeOpenMs = elapsed(watch);
     try {
@@ -118,39 +139,39 @@ Future<void> main(List<String> args) async {
             : null,
         expandRelationships: context,
         governingSources: context ? governors : const {},
+        secondPassageMargin: context ? knowledgeSecondPassageMargin : null,
       );
       Future<
         ({
           List<SearchResult> matches,
           KnowledgeSearchResponse context,
           double searchMs,
-          double contextMs,
           double encodingMs,
         })
       >
       search(Map<String, dynamic> row) async {
         final clock = Stopwatch()..start();
         final before = encoder.queryMs;
+        final context = await index.search(
+          row['query'] as String,
+          policy: policy(row),
+          limit: 10,
+          contextLimit: 10,
+        );
+        final searchMs = elapsed(clock);
+        final encodingMs = encoder.queryMs - before;
+        // The policy-free ranking reuses the cached query vector.
         final raw = (await index.search(
           row['query'] as String,
           policy: policy(row, context: false),
           limit: 10,
           contextLimit: 10,
         )).matches;
-        final searchMs = elapsed(clock);
-        clock.reset();
-        final context = index.contextForMatches(
-          raw,
-          policy: policy(row),
-          limit: 10,
-          contextLimit: 10,
-        );
         return (
           matches: raw,
           context: context,
           searchMs: searchMs,
-          contextMs: elapsed(clock),
-          encodingMs: (encoder.queryMs) - before,
+          encodingMs: encodingMs,
         );
       }
 
@@ -170,6 +191,7 @@ Future<void> main(List<String> args) async {
           'group': row['group'],
           'raw': judge(result.matches, supports),
           'context': judge(context, supports),
+          'topSimilarity': result.matches.firstOrNull?.similarity,
           'matches': result.matches.map((hit) => hit.chunk.sourcePath).toList(),
           'passages': [
             for (final hit in result.context.context)
@@ -186,7 +208,6 @@ Future<void> main(List<String> args) async {
       final uncached = <double>[];
       final encoded = <double>[];
       final ranking = <double>[];
-      final assembly = <double>[];
       final queryCountBefore = encoder.queries;
       // Fresh index instances clear the query cache without reloading the engine.
       // Synchronization occurs outside query intervals and must reuse all vectors.
@@ -198,10 +219,9 @@ Future<void> main(List<String> args) async {
         for (final row in shuffled) {
           if (uncached.length >= iterations) break;
           final result = await search(row);
-          uncached.add(result.searchMs + result.contextMs);
+          uncached.add(result.searchMs);
           encoded.add(result.encodingMs);
           ranking.add(result.searchMs - result.encodingMs);
-          assembly.add(result.contextMs);
         }
       }
       final uncachedQueryEncodings = (encoder.queries) - queryCountBefore;
@@ -218,7 +238,7 @@ Future<void> main(List<String> args) async {
         for (final row in shuffled) {
           if (cached.length >= iterations) break;
           final result = await search(row);
-          cached.add(result.searchMs + result.contextMs);
+          cached.add(result.searchMs);
         }
       }
       final cachedQueryEncodings = (encoder.queries) - cacheBefore;
@@ -270,6 +290,7 @@ Future<void> main(List<String> args) async {
         'runtime': Platform.version,
         'modelOpened': true,
         'modelIdentity': model.modelName,
+        'querySha256': sha256.convert(utf8.encode(queryText)).toString(),
         'modelSpec': model.model.toMap(),
         'truncatedInputs': model.truncatedInputs,
         'passageManifestSha256': sha256
@@ -296,8 +317,7 @@ Future<void> main(List<String> args) async {
         'timeToFirstResultMs': firstResultMs,
         'uncached': summarize(uncached),
         'queryEncoding': summarize(encoded),
-        'rankingAndRawContext': summarize(ranking),
-        'policyAssembly': summarize(assembly),
+        'rankingAndContext': summarize(ranking),
         'cached': summarize(cached),
         'uncachedQueryEncodings': uncachedQueryEncodings,
         'cachedQueryEncodings': cachedQueryEncodings,
@@ -306,6 +326,12 @@ Future<void> main(List<String> args) async {
         'updates': updateRows,
         'stats': stats,
         'peakRssBytes': ProcessInfo.maxRss,
+        'aggregate': {
+          for (final field in ['raw', 'context'])
+            field: aggregate([
+              for (final row in quality) row[field]! as Map<String, Object?>,
+            ]),
+        },
         'quality': quality,
       };
       final output = File(options.option('output')!);
@@ -313,6 +339,33 @@ Future<void> main(List<String> args) async {
       await output.writeAsString(
         '${const JsonEncoder.withIndent('  ').convert(report)}\n',
       );
+      if (baseline != null) {
+        final aggregates = report['aggregate']! as Map<String, Object?>;
+        final current = {
+          for (final key in _identity) key: report[key],
+          options.option('split')!: {
+            for (final MapEntry(key: field, value: metrics)
+                in aggregates.entries)
+              field: {
+                for (final metric in _gatedMetrics)
+                  metric: (metrics! as Map<String, Object?>)[metric],
+              },
+          },
+        };
+        final file = File(baseline);
+        if (options.flag('update-baseline')) {
+          await writeBaseline(file, current, identity: _identity);
+          stdout.writeln('Updated ${file.path}');
+        } else {
+          final failures = compareWithBaseline(
+            jsonDecode(await file.readAsString()) as Map<String, Object?>,
+            current,
+            identity: _identity,
+          );
+          failures.forEach(stderr.writeln);
+          if (failures.isNotEmpty) exitCode = 1;
+        }
+      }
     } finally {
       await store.close();
     }
@@ -321,7 +374,33 @@ Future<void> main(List<String> args) async {
   }
 }
 
+const _identity = ['modelIdentity', 'querySha256'];
+
+const _gatedMetrics = ['recall3', 'recall10', 'mrr'];
+
 double elapsed(Stopwatch watch) => watch.elapsedMicroseconds / 1000;
+
+/// Summarizes [judgments] from [judge] for one split.
+Map<String, Object?> aggregate(List<Map<String, Object?>> judgments) {
+  final answerable = [
+    for (final row in judgments)
+      if (row['answerable'] == true) row,
+  ];
+  double mean(String key) =>
+      answerable.fold<double>(0, (sum, row) => sum + (row[key]! as num)) /
+      answerable.length;
+  return {
+    'answerable': answerable.length,
+    'top1Correct': answerable.where((row) => row['top1'] == true).length,
+    'recall3': mean('recall3'),
+    'recall10': mean('recall10'),
+    'mrr': mean('rr'),
+    'unanswerable': judgments.length - answerable.length,
+    'unanswerableWithCandidates': judgments
+        .where((row) => row['answerable'] != true && row['candidates'] != 0)
+        .length,
+  };
+}
 
 Map<String, Object?> summarize(List<double> values) {
   if (values.isEmpty) return {'count': 0};

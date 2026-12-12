@@ -1,3 +1,38 @@
+# 0.6.0-beta.1 (unreleased)
+
+- Add `KnowledgeSearchPolicy.secondPassageMargin`: a document's second-best
+  passage follows its best one in context when it scores within the margin.
+  The context limit counts documents, so the extra passage never displaces
+  one. `WayfinderKnowledgeStore` searches with `knowledgeSecondPassageMargin`
+  (0.03, selected on the 160-query fixture's development split), and project
+  search keeps each match's second passage, which search Markdown renders
+  under its match. `contextForMatches` cites the stored chunk for a second
+  passage, as for the best one. Saved generations read only the rows that can
+  still join a document's passages.
+- **BREAKING:** `KnowledgeIndex` and `KnowledgeIndex.fromSnapshot` now default
+  `includeContext` to true, so library indexes embed title, description and
+  section context like the CLI. On the OKF development fixture this raised
+  recall@10 from 0.88 to 0.94 and MRR from 0.65 to 0.75. An index built with
+  the old default must be synchronized again, or opened with
+  `includeContext: false`. The error for missing vectors
+  now names the embedding space it searched.
+- **BREAKING:** `ObjectBoxStore` moved to
+  [`wayfinder_objectbox`](../wayfinder_objectbox/README.md). Add that dependency
+  and import `package:wayfinder_objectbox/wayfinder_objectbox.dart` for the store.
+  Keep the embeddings import for chunking and search APIs. Existing databases
+  open from the same directory.
+- Add pluggable generation storage and filtered nearest-row search. Keep the
+  existing plain-file layout and citation ranking, and republish into another
+  registered format without embedding. `WayfinderKnowledgeStore.verify`
+  checks the complete vector checksum without opening an encoder.
+- `status` and search no longer hash every vector. They check the record, the
+  row count and the row width. Call `verify` to check the vector checksum.
+- Preserve format diagnostics on an incompatible index.
+- `storage_driver.dart` exports `vectorScale` and `encodeFloat32` for float32
+  storage drivers.
+- Report format initialization failures during publication as
+  `index-incompatible`.
+
 # 0.5.0-beta.1
 
 - Test-only: make inference/ObjectBox coverage explicitly opt in with

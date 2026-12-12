@@ -129,37 +129,15 @@ void main() {
 
   test('reports a parse that stops on another error as the package\'s, '
       'without parsing it again here', () async {
-    // A value nested a million arrays deep overflows the stack while the
-    // package's schemas are read, which throws a StackOverflowError that no
-    // ProfilePackageException catches. It is built as text, because encoding
-    // it would overflow here first. (A long subject for a backtracking
-    // pattern overflows only Dart 3.12's regular-expression engine; 3.11's
-    // grows its backtracking stack without a limit.)
-    final json = packageJson(
-      rules: [
-        ruleJson(
-          'deep',
-          subject: 'frontmatter',
-          schema: {
-            'properties': {
-              'title': {'type': 'array'},
-            },
-          },
-          valid: [
-            {'title': 'DEEP'},
-          ],
-          invalid: [
-            {'title': 'c'},
-          ],
-        ),
-      ],
-    ).replaceFirst('"DEEP"', '${'[' * 1000000}${']' * 1000000}');
-    expect(
-      () => ProfilePackage.parse(json),
-      throwsA(isA<StackOverflowError>()),
-    );
+    // No input reliably overflows every supported SDK: Dart 3.14.3 decodes
+    // deeply nested JSON without recursing. The test hook throws the error
+    // such a parse would have stopped on.
+    final json = packageJson();
     await expectLater(
-      ProfilePackage.parseWithin(json),
+      ProfilePackage.parseWithin(
+        json,
+        debugFailure: () => throw StackOverflowError(),
+      ),
       throwsA(
         isA<ProfilePackageException>()
             .having((error) => error.where, 'where', 'package')
