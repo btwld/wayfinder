@@ -14,6 +14,8 @@ Read [README.md](README.md) for the layout, then the task's relevant files:
 | Bitwild rules or vocabulary | [README](profiles/bitwild/README.md), [package](profiles/bitwild/wayfinder-profile.json), [changelog](profiles/bitwild/CHANGELOG.md) |
 | Agent workflows | [Skills](skills/README.md), affected `SKILL.md` and routed references |
 | Validator, retrieval or release tooling | Relevant [package](packages/), [decision log](ARCHITECTURE.md), [contributor guide](docs/contributing.md) and [CI](.github/workflows/ci.yml) |
+| Profile vocabulary, composition or source mirrors | [Profiles](knowledge/profiles/index.md) |
+| Validation results, diagnostics, the gate or path targets | [Validation](knowledge/validation/index.md) |
 | `knowledge/`, its gate or the link checker | [Ways of working](knowledge/ways-of-working/index.md) |
 
 ## Authority and scope
@@ -75,7 +77,7 @@ concept, it lives in its [ARCHITECTURE.md](ARCHITECTURE.md) entry or in
 [docs/GLOSSARY.md](docs/GLOSSARY.md); edit it there.
 
 For a retired decision number, search its literal source ID first, for
-example `git grep -ilF 'id: adr-0024' -- knowledge/`. Check the exact ID
+example `git grep -ilE 'id: +adr-0024[[:space:]]*$' -- knowledge/`. Check the exact ID
 and read every matching concept. Use semantic search for questions.
 
 `wayfinder.lock` and installed Profile skills are ignored local state here,
