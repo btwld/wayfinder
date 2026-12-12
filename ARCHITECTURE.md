@@ -112,11 +112,36 @@ Adoption therefore can remain incomplete after a failed final gate, and existing
 
 ## Immutable plain-file index generations (ADR-0022, ADR-0026)
 
-Date: 2026-10-24; model lookup correction 2026-10-26.
+Date: 2026-10-24; model lookup correction 2026-10-26; storage/search amendment 2026-11-25.
 
-Replace application ObjectBox indexes with immutable snapshot/vector generations and an atomically replaced current pointer so readers can use the previous publication during refresh without a writer lock; the old HNSW index was unused, so exhaustive scoring preserves ranking behavior.
+Replace application ObjectBox indexes with immutable snapshot/vector generations and an atomically replaced current pointer so readers can use the previous publication during refresh without a writer lock. Each format returns the same exact nearest rows from the eligible set. The plain-file implementation finds them by scanning that set. See [Storage and search abstraction](#storage-and-search-abstraction).
 Search exposes refresh/source-change notices and refuses stale snapshots outside refresh, while every index/prune collects expired generations (ADR-0026); duplicate storage during staging, rebuilds on upgrade, deferred Windows deletion and filesystem-dependent locking remain costs.
 [Storage and source notices](packages/wayfinder_cli/README.md#local-storage) remain operational docs, and [model lookup](packages/wayfinder_cli/README.md#embedding-model-lookup) uses explicit override, installed bundle, working/source development models, then verified cache, correcting ADR-0026's former order.
+
+## Storage and search abstraction
+
+Date: 2026-11-25. Amends ADR-0022.
+
+A registered generation format stores each immutable generation and returns its nearest rows. The core keeps publication, the canonical record and its checksum, and computes every final score, so ranking is the same in every format. A driver can avoid a full scan when it can guarantee the exact nearest rows. Plain files stay the default and always open. The core hashes every vector when it publishes, reuses or verifies a generation, not on each search; the cost is that a vector changed on disk after publication goes unnoticed until the next verification. See [Write a storage driver](packages/wayfinder_embeddings/README.md#write-a-storage-driver).
+
+## Two passages per document in search context
+
+Date: 2026-11-26.
+
+Let a document contribute its second-best passage when it scores within 0.03 of its best, because half of the 160-query comparison fixture's development recall misses found the right document but chose another of its passages. The margin was selected on development and confirmed on held-out, where context recall@10 rose from 0.917 to 0.967; held-out results informed which kinds of change were kept, so that gain is not an independent estimate, and the OKF held-out split, which no selection used, was already at full recall and did not move. The context limit counts documents, so context can hold up to twice as many passages but never loses a document or linked concept; saved generations read only the rows that can still join a document's passages.
+
+## Optional ObjectBox embedding store
+
+Date: 2026-11-25; search tuning amendment 2026-11-26.
+
+Move the persistent `BaseStore` driver and its native dependency to [`wayfinder_objectbox`](packages/wayfinder_objectbox/README.md) so retrieval hosts can use the embeddings library without resolving ObjectBox. The saved-generation probe on Linux x64 with ObjectBox 6.0.0-beta2 measured changed `lock.mdb` bytes after a read-only session, and the approximate pool missed exact neighbors on the synthetic corpus, so ship the store only; application indexes use plain-file or SQLite generations.
+Its HNSW index uses 64 neighbors per node and searches at least 200 candidates, because on 2,675 real-model passages that returned the exact top 10 for every query where the previous defaults returned 88% of those results; queries cost about 7 ms instead of 2 ms and indexing about twice as long. The [OKF retrieval gate](packages/wayfinder_embeddings/fixtures/README.md#benchmarks) compares its `findSimilar` results with exact ranking, but the fixture is too small to exercise the approximation.
+
+## SQLite generation storage for CLI and MCP
+
+Date: 2026-11-25.
+
+Use a single SQLite file with sqlite-vec for CLI and MCP generations to move filtered nearest-row selection into native code while preserving the generation contract and republishing verified plain-file indexes without inference. Float32 distance rounding and the native candidate limit require exact fallback, and the CLI bundle carries the pinned platform extension. See [wayfinder_drift](packages/wayfinder_drift/README.md).
 
 ## Shared effective vocabulary (ADR-0027)
 
@@ -168,7 +193,7 @@ The package stays out of the pub workspace and root analysis so that CLI and lib
 
 Date: 2026-11-05.
 
-Adopt Ack 2 and analyzer 13 for host dependency compatibility. Supporting analyzer 13 in this workspace also moves the ObjectBox generator and its paired Dart and native runtime to 6 preview/beta. This accepts prerelease risk and requires ObjectBox 5 consumers to upgrade, while CLI knowledge indexes keep using plain-file generations. Exit: move the override, installer and manifest to the first stable ObjectBox 6 release, keeping every entity id and UID.
+Adopt Ack 2 and analyzer 13 for host dependency compatibility. Supporting analyzer 13 in this workspace also moves the ObjectBox generator and its paired Dart and native runtime to 6 preview/beta. This accepts prerelease risk and requires ObjectBox 5 consumers to upgrade. Move the override, installer and manifest to the first stable ObjectBox 6 release while keeping every entity ID and UID. CLI knowledge indexes use [SQLite generation storage](#sqlite-generation-storage-for-cli-and-mcp).
 
 ## Consolidated knowledge entries and model-free reader backends
 

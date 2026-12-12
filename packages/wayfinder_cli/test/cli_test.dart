@@ -7,6 +7,7 @@ import 'package:mcp_dart/mcp_dart.dart';
 import 'package:path/path.dart' as p;
 import 'package:wayfinder_cli/src/mcp_server.dart';
 import 'package:wayfinder_cli/src/messages.dart';
+import 'package:wayfinder_drift/wayfinder_drift.dart';
 import 'package:wayfinder_embeddings/knowledge_store.dart';
 import 'package:wayfinder_embeddings/testing.dart';
 
@@ -23,18 +24,20 @@ void main() {
   late List<String> errors;
   late WayfinderCli cli;
   late int retrievalOpens;
+  WayfinderCli countingCli({Directory? workingDirectory}) => WayfinderCli(
+    out: output.add,
+    err: errors.add,
+    workingDirectory: workingDirectory,
+    knowledge: () {
+      retrievalOpens++;
+      throw StateError('Validation/help must not open retrieval.');
+    },
+  );
   setUp(() {
     output = [];
     errors = [];
     retrievalOpens = 0;
-    cli = WayfinderCli(
-      out: output.add,
-      err: errors.add,
-      knowledge: () {
-        retrievalOpens++;
-        throw StateError('Validation/help must not open retrieval.');
-      },
-    );
+    cli = countingCli();
   });
 
   test('store failures name the command that fixes them', () {
@@ -296,6 +299,10 @@ void main() {
     ['session-context', 'extra'],
   ]) {
     test('rejects invalid usage $args', () async {
+      // An omitted or `.` bundle resolves here, away from any wayfinder.json.
+      final working = await Directory.systemTemp.createTemp('wayfinder-usage-');
+      addTearDown(() => working.delete(recursive: true));
+      cli = countingCli(workingDirectory: working);
       expect(await cli.run(args), 2);
       expect(errors, isNotEmpty);
       expect(retrievalOpens, 0);
@@ -561,7 +568,17 @@ void main() {
   });
 
   test('validate preserves an unconfigured result', () async {
-    const bundle = 'test/fixtures/knowledge';
+    // A copy outside the checkout cannot find a wayfinder.json above it.
+    final copy = await Directory.systemTemp.createTemp(
+      'wayfinder-unconfigured-',
+    );
+    addTearDown(() => copy.delete(recursive: true));
+    await for (final entity in Directory('test/fixtures/knowledge').list()) {
+      if (entity is File) {
+        await entity.copy(p.join(copy.path, p.basename(entity.path)));
+      }
+    }
+    final bundle = copy.path;
     final expected = await validateWithProfileSources(
       bundle,
       resolver: _defaultResolver(),
@@ -630,10 +647,12 @@ void main() {
     _IndexKnowledge knowledgeIn(
       String state, {
       List<KnowledgeInputDiagnostic> warnings = const [],
+      List<String> unindexed = const [],
       Completer<void>? hold,
     }) => _IndexKnowledge(
       state,
       warnings: warnings,
+      unindexed: unindexed,
       hold: hold,
       dataDirectory: data,
     );
@@ -673,6 +692,51 @@ void main() {
         expect(errors, isEmpty);
       });
     }
+
+    test('unindexed files print one stderr warning grouped by type; JSON '
+        'lists every path; exit status is unchanged', () async {
+      const files = [
+        'a.json',
+        'b.JSON',
+        'notes.MD',
+        'raw/Makefile',
+        'specs/odd.p\ndf',
+        'specs/vault-policy.pdf',
+        'x.json',
+      ];
+      for (final state in ['stale', 'current']) {
+        final knowledge = knowledgeIn(state, unindexed: files);
+        output.clear();
+        errors.clear();
+        expect(await indexCli(knowledge).run(['index', '.']), 0);
+        // `.json`/`.JSON` group; `.MD` keeps its case, since that is why it
+        // was skipped; a control character inside an extension is escaped,
+        // so the warning stays on one physical line.
+        expect(
+          errors.single,
+          r'Warning: 7 files are not indexed (only .md files are): 3 .json, '
+          r'1 (no extension), 1 .MD, 1 .p\ndf, 1 .pdf. '
+          "Search can't find their content.",
+        );
+        expect(errors.single, isNot(contains('\n')));
+        output.clear();
+        errors.clear();
+        expect(
+          await indexCli(knowledge).run(['index', '.', '--output=json']),
+          0,
+        );
+        expect(errors, isEmpty);
+        expect(jsonDecode(output.join('\n'))['unindexedFiles'], files);
+      }
+      output.clear();
+      errors.clear();
+      final none = knowledgeIn('stale');
+      expect(await indexCli(none).run(['index', '.']), 0);
+      expect(errors, isEmpty);
+      final one = knowledgeIn('stale', unindexed: ['only.pdf']);
+      expect(await indexCli(one).run(['index', '.']), 0);
+      expect(errors.single, contains('1 file is not indexed'));
+    });
 
     test(
       'completed and current warnings use stderr; JSON stays structured',
@@ -854,6 +918,7 @@ void main() {
         final store = WayfinderKnowledgeStore(
           dataDirectory: data,
           encoder: _InstalledIdentityProvider(),
+          formats: const [SqliteGenerationFormat()],
         );
         final target = ProjectBundle(
           'knowledge',
@@ -864,19 +929,45 @@ void main() {
         expect(await store.status(target), isA<KnowledgeIndexCurrent>());
         await store.dispose();
 
-        final result = await Process.run(
-          Platform.resolvedExecutable,
-          ['run', 'bin/wayfinder.dart', 'index', bundle.path, '--detach'],
+        // Dart 3.11 stages JIT assets in the package's .dart_tool/lib. A
+        // nested dart run can truncate libraries this test runner has already
+        // mapped (dart-lang/native#2921). Build into a separate directory.
+        final buildOutput = p.join(temp.path, 'app');
+        final build = await Process.run(Platform.resolvedExecutable, [
+          'build',
+          'cli',
+          '--target=bin/wayfinder.dart',
+          '--output=$buildOutput',
+        ]);
+        expect(build.exitCode, 0, reason: '${build.stdout}\n${build.stderr}');
+        final executable = p.join(
+          buildOutput,
+          'bundle',
+          'bin',
+          Platform.isWindows ? 'wayfinder.exe' : 'wayfinder',
+        );
+        Future<ProcessResult> detach({String? model}) => Process.run(
+          executable,
+          ['index', bundle.path, '--detach', '--output=json'],
           environment: {
             for (final entry in Platform.environment.entries)
-              if (entry.key != 'KNOWLEDGE_EMBEDDING_MODEL')
+              if (entry.key != 'KNOWLEDGE_EMBEDDING_MODEL' &&
+                  entry.key != 'WAYFINDER_EMBEDDING_MODEL')
                 entry.key: entry.value,
             'WAYFINDER_DATA_DIR': data.path,
-            'WAYFINDER_EMBEDDING_MODEL': p.join(temp.path, 'missing.gguf'),
             'WAYFINDER_NO_UPDATE_CHECK': '1',
+            'WAYFINDER_EMBEDDING_MODEL': ?model,
           },
           includeParentEnvironment: false,
         );
+        final current = await detach();
+        expect(current.exitCode, 0, reason: '${current.stderr}');
+        expect(
+          jsonDecode(current.stdout as String),
+          containsPair('detached', 'current'),
+        );
+
+        final result = await detach(model: p.join(temp.path, 'missing.gguf'));
         expect(result.exitCode, 2, reason: '${result.stdout}');
         expect(result.stderr, contains('missing.gguf'));
         expect(result.stdout, isNot(contains('current')));
@@ -1201,6 +1292,7 @@ class _IndexKnowledge extends WayfinderKnowledgeStore {
   _IndexKnowledge(
     this.state, {
     this.warnings = const [],
+    this.unindexed = const [],
     this.hold,
     Directory? dataDirectory,
   }) : super(
@@ -1208,12 +1300,13 @@ class _IndexKnowledge extends WayfinderKnowledgeStore {
          encoder: DeterministicEncoderProvider(),
        );
   final List<KnowledgeInputDiagnostic> warnings;
+  final List<String> unindexed;
   final String state;
   final Completer<void>? hold;
   final forced = <bool>[];
 
   @override
-  Future<KnowledgeIndexStatus> status(ProjectBundle bundle) async {
+  Future<KnowledgeIndexStatus> verify(ProjectBundle bundle) async {
     if (state == 'busy') {
       return const KnowledgeIndexRefreshing(KnowledgeIndexCurrent());
     }
@@ -1235,6 +1328,7 @@ class _IndexKnowledge extends WayfinderKnowledgeStore {
       bundle: bundle.root,
       index: 'saved',
       warnings: warnings,
+      unindexedFiles: unindexed,
       embeddedChunks: 0,
       removedChunks: 0,
       writtenChunks: 0,

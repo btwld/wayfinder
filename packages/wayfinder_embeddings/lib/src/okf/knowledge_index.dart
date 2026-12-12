@@ -1,10 +1,13 @@
 import 'dart:convert';
+import 'dart:math' as math;
+import 'dart:typed_data';
 
 import 'package:crypto/crypto.dart';
 import 'package:okf/okf.dart';
 import 'package:wayfinder/project.dart'
     show
         ProjectBundle,
+        WayfinderException,
         WayfinderCancellation,
         throwIfCancelled,
         KnowledgeMetadataFilter;
@@ -16,10 +19,17 @@ import '../models/chunk.dart';
 import '../models/embedding.dart';
 import '../models/search_result.dart';
 import '../storage/base_store.dart';
+import '../store/generation_format.dart';
+import '../util/float32.dart';
 import '../util/similarity.dart';
 import 'knowledge_snapshot.dart';
 
 export 'package:wayfinder/project.dart' show KnowledgeMetadataFilter;
+
+/// The [KnowledgeSearchPolicy.secondPassageMargin] of knowledge store
+/// searches, selected on the development split of the 160-query comparison
+/// fixture.
+const knowledgeSecondPassageMargin = 0.03;
 
 /// Explicit consumer policy, never written into an OKF document.
 class KnowledgeSearchPolicy {
@@ -32,12 +42,21 @@ class KnowledgeSearchPolicy {
     Set<String> pathPrefixes = const {},
     this.expandRelationships = false,
     Map<String, String> governingSources = const {},
+    this.secondPassageMargin,
   }) : statuses = statuses == null ? null : Set.unmodifiable(statuses),
        conceptTypes = Set.unmodifiable(conceptTypes),
        pathPrefixes = Set.unmodifiable(pathPrefixes),
        governingSources = Map.unmodifiable(governingSources) {
     if (currentOnly && asOf == null) {
       throw ArgumentError('currentOnly requires an explicit asOf date.');
+    }
+    if (secondPassageMargin case final margin?
+        when !margin.isFinite || margin < 0) {
+      throw ArgumentError.value(
+        margin,
+        'secondPassageMargin',
+        'must be finite and nonnegative',
+      );
     }
     for (final start in governingSources.keys) {
       final visited = <String>{};
@@ -66,6 +85,12 @@ class KnowledgeSearchPolicy {
   /// Lower-authority concept path -> governing concept path. No inference from
   /// concept type, link label, verification tier, or similarity establishes it.
   final Map<String, String> governingSources;
+
+  /// Also returns a document's second-best passage, after its best one, when
+  /// it scores within this margin of it. The context limit counts documents,
+  /// so the extra passage never displaces one. Null keeps one passage per
+  /// document.
+  final double? secondPassageMargin;
 
   bool allows(KnowledgeSnapshot snapshot, String path) {
     final metadata = snapshot.metadataFor(path);
@@ -244,12 +269,36 @@ class KnowledgeSearchResponse {
   final List<KnowledgeNotice> notices;
 }
 
+Future<KnowledgeSearchResponse> searchStoredGeneration({
+  required KnowledgeSnapshot snapshot,
+  required GenerationReader reader,
+  required BaseEmbedder embedder,
+  required String bundleRoot,
+  required String query,
+  required int limit,
+  int? contextLimit,
+  KnowledgeSearchPolicy? policy,
+  WayfinderCancellation? cancel,
+}) =>
+    KnowledgeIndex._fromGeneration(
+      snapshot: snapshot,
+      reader: reader,
+      embedder: embedder,
+      bundleRoot: bundleRoot,
+    ).search(
+      query,
+      limit: limit,
+      contextLimit: contextLimit,
+      policy: policy,
+      cancel: cancel,
+    );
+
 /// Synchronizes one bundle and searches an explicit eligible concept set.
 ///
 /// The caller owns the store and embedder. Synchronization must not
 /// overlap searches on this instance. Separate instances should coordinate
-/// writes to the same bundle. Dense scoring is exact after eligibility filtering;
-/// ObjectBox supplies indexed vector reads rather than a post-filtered ANN pool.
+/// writes to the same bundle. Search reads the eligible stored vectors and
+/// scores them exactly.
 class KnowledgeIndex {
   /// Opens the snapshot and store from the same completed index generation.
   ///
@@ -258,22 +307,37 @@ class KnowledgeIndex {
   /// Semantic search checks that every eligible passage has a compatible vector.
   KnowledgeIndex.fromSnapshot({
     required KnowledgeSnapshot snapshot,
-    required this.store,
+    required BaseStore store,
     required this.embedder,
-    this.includeContext = false,
+    this.includeContext = true,
     this.bundleRoot,
-  }) : countTokens = null,
+  }) : _store = store,
+       _reader = null,
+       countTokens = null,
+       maxTokens = null,
+       _snapshot = snapshot;
+
+  KnowledgeIndex._fromGeneration({
+    required KnowledgeSnapshot snapshot,
+    required GenerationReader reader,
+    required this.embedder,
+    this.bundleRoot,
+  }) : _store = null,
+       _reader = reader,
+       includeContext = true,
+       countTokens = null,
        maxTokens = null,
        _snapshot = snapshot;
 
   KnowledgeIndex({
-    required this.store,
+    required BaseStore store,
     required this.embedder,
-    this.includeContext = false,
+    this.includeContext = true,
     this.countTokens,
     this.maxTokens,
     this.bundleRoot,
-  }) {
+  }) : _store = store,
+       _reader = null {
     if ((countTokens == null) != (maxTokens == null) ||
         (maxTokens != null && maxTokens! <= 0)) {
       throw ArgumentError(
@@ -281,8 +345,16 @@ class KnowledgeIndex {
       );
     }
   }
-  final BaseStore store;
+  final BaseStore? _store;
+  final GenerationReader? _reader;
+  BaseStore get store => _store!;
   final BaseEmbedder embedder;
+
+  /// Whether each passage is embedded with its title, description and section
+  /// context (`okf-context-v2`) instead of its body alone (`okf-body-v1`).
+  ///
+  /// An index built with one setting cannot search vectors written with the
+  /// other.
   final bool includeContext;
   final Future<int> Function(String)? countTokens;
   final int? maxTokens;
@@ -439,6 +511,20 @@ class KnowledgeIndex {
     try {
       final dense = <SearchResult>[];
       if (eligible.isNotEmpty) {
+        if (_reader case final reader?) {
+          final vector = await _queryVector(query);
+          throwIfCancelled(cancel);
+          return await _searchGeneration(
+            reader,
+            snapshot,
+            eligible,
+            vector,
+            policy: effective,
+            limit: limit,
+            budget: budget,
+            cancel: cancel,
+          );
+        }
         final stored = await store.getEmbeddingsForChunks(
           eligible.keys.toSet(),
           source: embedder.sourceName,
@@ -447,16 +533,12 @@ class KnowledgeIndex {
         if (stored.length != eligible.length) {
           throw StateError(
             'Dense search requires compatible embeddings for every eligible '
-            'passage. Synchronize the index again.',
+            'passage in the $embeddingModelName space. Synchronize the index '
+            'again, or open it with the includeContext setting and model that '
+            'built it.',
           );
         }
-        final key = query.trim();
-        final vector =
-            _queryCache.remove(key) ?? await embedder.generateQueryVector(key);
-        _queryCache[key] = vector;
-        if (_queryCache.length > 100) {
-          _queryCache.remove(_queryCache.keys.first);
-        }
+        final vector = await _queryVector(query);
         throwIfCancelled(cancel);
         for (final embedding in stored) {
           dense.add(
@@ -467,12 +549,7 @@ class KnowledgeIndex {
             ),
           );
         }
-        dense.sort((a, b) {
-          final score = b.similarity.compareTo(a.similarity);
-          if (score != 0) return score;
-          final path = a.chunk.sourcePath.compareTo(b.chunk.sourcePath);
-          return path == 0 ? a.chunk.id.compareTo(b.chunk.id) : path;
-        });
+        dense.sort(_compareHits);
       }
       return _contextForEligible(
         snapshot,
@@ -485,6 +562,194 @@ class KnowledgeIndex {
     } finally {
       _searches--;
     }
+  }
+
+  /// The query embedding, kept for the 100 most recent queries.
+  Future<List<double>> _queryVector(String query) async {
+    final key = query.trim();
+    final vector =
+        _queryCache.remove(key) ?? await embedder.generateQueryVector(key);
+    _queryCache[key] = vector;
+    if (_queryCache.length > 100) {
+      _queryCache.remove(_queryCache.keys.first);
+    }
+    return vector;
+  }
+
+  static int _compareHits(SearchResult left, SearchResult right) {
+    final score = right.similarity.compareTo(left.similarity);
+    if (score != 0) return score;
+    final path = left.chunk.sourcePath.compareTo(right.chunk.sourcePath);
+    return path == 0 ? left.chunk.id.compareTo(right.chunk.id) : path;
+  }
+
+  Future<KnowledgeSearchResponse> _searchGeneration(
+    GenerationReader reader,
+    KnowledgeSnapshot snapshot,
+    Map<String, Chunk> eligible,
+    List<double> query, {
+    required KnowledgeSearchPolicy policy,
+    required int limit,
+    required int budget,
+    required WayfinderCancellation? cancel,
+  }) async {
+    final chunks = snapshot.chunks;
+    final allowed = <int>{
+      for (final (ordinal, chunk) in chunks.indexed)
+        if (eligible.containsKey(chunk.id)) ordinal,
+    };
+    final (:vector, :scoreError) = _nearestQuery(query);
+    SearchResult score(int ordinal, Float32List row) {
+      if (row.length != query.length || row.any((value) => !value.isFinite)) {
+        throw const FormatException(
+          'A vector has the wrong dimension or values.',
+        );
+      }
+      final chunk = chunks[ordinal];
+      return SearchResult(
+        chunk: chunk,
+        embedding: Embedding(
+          chunkId: chunk.id,
+          source: embedder.sourceName,
+          modelName: embeddingModelName,
+          vector: row,
+        ),
+        similarity: cosineSimilarity(query, row),
+      );
+    }
+
+    var count = math.min(limit + 1, allowed.length);
+    late List<SearchResult> ranked;
+    late double boundary;
+    while (true) {
+      final near = await reader.nearest(
+        vector,
+        count,
+        allowed: allowed.length == chunks.length ? null : allowed,
+      );
+      throwIfCancelled(cancel);
+      if (near.length != count) {
+        throw WayfinderException(
+          'index-incompatible',
+          'The generation reader returned ${near.length} nearest rows; expected $count.',
+        );
+      }
+      final seen = <int>{};
+      ranked = [];
+      boundary = double.infinity;
+      for (final row in near) {
+        if (!allowed.contains(row.ordinal) || !seen.add(row.ordinal)) {
+          throw const WayfinderException(
+            'index-incompatible',
+            'The generation reader returned an excluded or duplicate row.',
+          );
+        }
+        final hit = score(row.ordinal, row.vector);
+        ranked.add(hit);
+        boundary = math.min(
+          boundary,
+          scoreError == 0
+              ? hit.similarity
+              : cosineSimilarity(vector, row.vector),
+        );
+      }
+      ranked.sort(_compareHits);
+      if (count == allowed.length) break;
+      final paths = <String>{};
+      final cutoff = ranked
+          .where((hit) => paths.add(hit.chunk.sourcePath))
+          .take(limit)
+          .last;
+      if (paths.length == limit && cutoff.similarity > boundary + scoreError) {
+        break;
+      }
+      count = math.min(count * 2, allowed.length);
+    }
+
+    final response = _contextForEligible(
+      snapshot,
+      eligible,
+      ranked,
+      policy: policy,
+      limit: limit,
+      budget: budget,
+    );
+    if (count == allowed.length) return response;
+    // Unscored rows score at most boundary + scoreError. Reading the rest of a
+    // document in context only when one of them could be its best passage or
+    // within the margin of it gives the passages of a complete ranking. The
+    // context limit counts documents, so assembling again cannot add one or
+    // change a match.
+    final margin = policy.secondPassageMargin ?? 0;
+    final best = <String, double>{};
+    for (final hit in ranked) {
+      best.putIfAbsent(hit.chunk.sourcePath, () => hit.similarity);
+    }
+    final paths = {
+      for (final hit in response.context)
+        if ((best[hit.result.chunk.sourcePath] ?? double.negativeInfinity) -
+                margin <=
+            boundary + scoreError)
+          hit.result.chunk.sourcePath,
+    };
+    final scored = {for (final hit in ranked) hit.chunk.id};
+    final ordinals = [
+      for (final ordinal in allowed)
+        if (paths.contains(chunks[ordinal].sourcePath) &&
+            !scored.contains(chunks[ordinal].id))
+          ordinal,
+    ];
+    if (ordinals.isEmpty) return response;
+    final rows = await reader.rows(ordinals);
+    throwIfCancelled(cancel);
+    if (rows.length != ordinals.length) {
+      throw const WayfinderException(
+        'index-incompatible',
+        'The generation reader did not return every requested context row.',
+      );
+    }
+    return _contextForEligible(
+      snapshot,
+      eligible,
+      [
+        ...ranked,
+        for (final (index, ordinal) in ordinals.indexed)
+          score(ordinal, rows[index]),
+      ]..sort(_compareHits),
+      policy: policy,
+      limit: limit,
+      budget: budget,
+    );
+  }
+
+  /// Bounds the score change from passing a float32 query to the reader.
+  /// The difference of unit query vectors bounds their dot-product difference
+  /// with any unit row. Expanding an ambiguous cutoff also preserves ties.
+  static ({Float32List vector, double scoreError}) _nearestQuery(
+    List<double> query,
+  ) {
+    final scale = vectorScale(query, 'query');
+    var vector = Float32List.fromList(query);
+    if (scale == 0 ||
+        query.indexed.every((entry) => entry.$2 == vector[entry.$1])) {
+      return (vector: vector, scoreError: 0);
+    }
+    final scaled = [for (final value in query) value / scale];
+    if (vector.any((value) => !value.isFinite) ||
+        vector.every((value) => value == 0)) {
+      vector = Float32List.fromList(scaled);
+    }
+    final roundedScale = vectorScale(vector);
+    final rounded = [for (final value in vector) value / roundedScale];
+    double norm(List<double> values) =>
+        math.sqrt(values.fold(0.0, (sum, value) => sum + value * value));
+    final originalNorm = norm(scaled);
+    final roundedNorm = norm(rounded);
+    final error = norm([
+      for (final (index, value) in scaled.indexed)
+        value / originalNorm - rounded[index] / roundedNorm,
+    ]);
+    return (vector: vector, scoreError: error + query.length * 1e-14);
   }
 
   /// Applies the same eligibility and context policy to externally ranked hits.
@@ -555,12 +820,35 @@ class KnowledgeIndex {
       }
     }
     final matches = best.values.take(limit).toList();
+    final second = <String, SearchResult>{};
+    if (policy.secondPassageMargin case final margin?) {
+      for (final hit in ranked) {
+        final chunk = eligible[hit.chunk.id];
+        final top = chunk == null ? null : best[chunk.sourcePath];
+        if (chunk == null ||
+            top == null ||
+            top.chunk.id == chunk.id ||
+            hit.similarity < top.similarity - margin) {
+          continue;
+        }
+        // Like the best passage, cite the stored chunk, never the caller's.
+        second.putIfAbsent(
+          chunk.sourcePath,
+          () => SearchResult(
+            chunk: chunk,
+            embedding: hit.embedding,
+            similarity: hit.similarity,
+          ),
+        );
+      }
+    }
     final byPath = <String, Chunk>{};
     for (final chunk in eligible.values) {
       byPath.putIfAbsent(chunk.sourcePath, () => chunk);
     }
     final context = <KnowledgeContextHit>[];
     final seen = <String>{};
+    var documents = 0;
     // One notice per sentence, in the order first found, with every path
     // that led to it.
     final notices = <String, _NoticeFacts>{};
@@ -583,7 +871,7 @@ class KnowledgeIndex {
       OkfGraphEdge? edge,
       OkfFieldEdge? fieldEdge,
     }) {
-      if (context.length >= budget || seen.contains(path)) return;
+      if (documents >= budget || seen.contains(path)) return;
       final governor = policy.governingSources[path];
       if (governor != null) {
         if (!byPath.containsKey(governor)) {
@@ -596,19 +884,25 @@ class KnowledgeIndex {
           add(governor, 'governing', via: path);
         }
       }
-      if (context.length >= budget || !seen.add(path)) return;
+      if (documents >= budget || !seen.add(path)) return;
       final chunk = byPath[path];
       if (chunk == null) return;
-      context.add(
-        KnowledgeContextHit(
-          best[path] ??
-              SearchResult(chunk: chunk, embedding: null, similarity: 0),
-          reason,
-          viaPath: via,
-          edge: edge,
-          fieldEdge: fieldEdge,
-        ),
-      );
+      documents++;
+      for (final hit in [
+        best[path] ??
+            SearchResult(chunk: chunk, embedding: null, similarity: 0),
+        ?second[path],
+      ]) {
+        context.add(
+          KnowledgeContextHit(
+            hit,
+            reason,
+            viaPath: via,
+            edge: edge,
+            fieldEdge: fieldEdge,
+          ),
+        );
+      }
     }
 
     void follow(
