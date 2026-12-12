@@ -1298,11 +1298,7 @@ class WayfinderKnowledgeStore {
   Future<void> _collectExpired(_Namespace index) async {
     final current = await _pointedGeneration(index);
     if (current == null || !_generationName.hasMatch(current)) return;
-    try {
-      await _collectGarbage(index, keep: current);
-    } on FileSystemException {
-      // A later run retries.
-    }
+    await _collectGarbage(index, keep: current);
   }
 
   /// Deletes [index]'s generations that are not current and not [keep]:
@@ -1312,7 +1308,13 @@ class WayfinderKnowledgeStore {
   /// publication.
   Future<void> _collectGarbage(_Namespace index, {required String keep}) async {
     final now = DateTime.now();
-    final entries = await index.directory.list(followLinks: false).toList();
+    final List<FileSystemEntity> entries;
+    try {
+      entries = await index.directory.list(followLinks: false).toList();
+    } on FileSystemException {
+      // Cleanup cannot undo a committed pointer. The next writer retries.
+      return;
+    }
     final names = {for (final entry in entries) p.basename(entry.path)};
     for (final entry in entries) {
       final name = p.basename(entry.path);

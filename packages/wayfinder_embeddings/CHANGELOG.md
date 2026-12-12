@@ -1,5 +1,7 @@
 # 0.6.0-beta.1 (unreleased)
 
+- Keep a successfully published index usable when listing old generations
+  for cleanup fails. The next writer retries cleanup.
 - Add `KnowledgeSearchPolicy.secondPassageMargin`: a document's second-best
   passage follows its best one in context when it scores within the margin.
   The context limit counts documents, so the extra passage never displaces

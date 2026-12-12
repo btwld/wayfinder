@@ -1400,6 +1400,47 @@ void runLifecycleSuite(GenerationFormatHarness harness) {
       }
     });
 
+    test(
+      'cleanup failure after publication leaves a successful index',
+      () async {
+        final writer = WayfinderKnowledgeStore(
+          formats: [harness.format],
+          dataDirectory: data,
+          encoder: newProvider(),
+          gracePeriod: Duration.zero,
+        );
+        addTearDown(writer.dispose);
+        final first = await writer.index(bundle);
+        final previous = currentGeneration(first.index);
+        final directory = _CleanupFailureDirectory(
+          Directory(first.index),
+          File(p.join(first.index, 'current')),
+          p.basename(previous.path),
+        );
+
+        final result = await IOOverrides.runWithIOOverrides(
+          () => writer.index(bundle, force: true),
+          _CleanupFailureOverride(directory),
+        );
+        expect(directory.refusals, 1);
+        expect(result.current, isFalse);
+        expect(currentGeneration(first.index).path, isNot(previous.path));
+        expect(await knowledge.status(bundle), isA<KnowledgeIndexCurrent>());
+        expect(
+          (await knowledge.searchBundle(bundle, 'password recovery')).matches,
+          isNotEmpty,
+        );
+
+        expect(await previous.exists(), isTrue);
+        expect((await writer.index(bundle)).current, isTrue);
+        expect(
+          await previous.exists(),
+          isFalse,
+          reason: 'the next writer retries',
+        );
+      },
+    );
+
     test('a superseded generation stays for the grace period after the '
         'publication that replaced it', () async {
       final first = await knowledge.index(bundle);
@@ -1745,4 +1786,66 @@ final class _DeclaredProvider implements WayfinderEncoderProvider {
 
   @override
   Future<WayfinderEncoder> open() => inner.open();
+}
+
+/// Only the post-publication directory listing fails; source reads, embedding,
+/// generation writes and pointer replacement all use the real filesystem.
+final class _CleanupFailureDirectory implements Directory {
+  _CleanupFailureDirectory(this.delegate, this.pointer, this.previous);
+
+  final Directory delegate;
+  final File pointer;
+  final String previous;
+  int refusals = 0;
+
+  @override
+  String get path => delegate.path;
+
+  @override
+  Future<bool> exists() => delegate.exists();
+
+  @override
+  Future<String> resolveSymbolicLinks() => delegate.resolveSymbolicLinks();
+
+  @override
+  Future<Directory> create({bool recursive = false}) =>
+      delegate.create(recursive: recursive);
+
+  @override
+  Stream<FileSystemEntity> list({
+    bool recursive = false,
+    bool followLinks = true,
+  }) {
+    if (pointer.readAsStringSync() != previous) {
+      refusals++;
+      return Stream.error(FileSystemException('Cleanup listing failed', path));
+    }
+    return delegate.list(recursive: recursive, followLinks: followLinks);
+  }
+
+  @override
+  dynamic noSuchMethod(Invocation invocation) => super.noSuchMethod(invocation);
+}
+
+final class _CleanupFailureOverride extends IOOverrides {
+  _CleanupFailureOverride(this.directory);
+
+  final _CleanupFailureDirectory directory;
+  final _parentZone = Zone.current;
+
+  @override
+  Directory createDirectory(String path) =>
+      path == directory.path ? directory : super.createDirectory(path);
+
+  @override
+  Future<FileSystemEntityType> fseGetType(String path, bool followLinks) =>
+      _parentZone.run(
+        () => FileSystemEntity.type(path, followLinks: followLinks),
+      );
+
+  @override
+  FileSystemEntityType fseGetTypeSync(String path, bool followLinks) =>
+      _parentZone.run(
+        () => FileSystemEntity.typeSync(path, followLinks: followLinks),
+      );
 }
