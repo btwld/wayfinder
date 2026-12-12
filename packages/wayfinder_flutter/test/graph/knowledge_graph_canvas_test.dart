@@ -344,6 +344,73 @@ void main() {
       await tester.pump(const Duration(milliseconds: 400));
     }
 
+    testWidgets('Tab and arrows reveal a zoomed selection before opening it', (
+      tester,
+    ) async {
+      final scene = _scene();
+      var active = 'focus';
+      final opened = <String>[];
+      final after = FocusNode();
+      addTearDown(after.dispose);
+      await tester.pumpWidget(
+        WidgetsApp(
+          color: const Color(0xff000000),
+          builder: (context, _) => FocusTraversalGroup(
+            child: Column(
+              children: [
+                const Focus(autofocus: true, child: Text('Before')),
+                Expanded(
+                  child: StatefulBuilder(
+                    builder: (context, update) => KnowledgeGraphCanvas(
+                      scene: scene,
+                      palette: KnowledgeTypePalette.of(const []),
+                      activeId: active,
+                      attentionOf: (_) => null,
+                      onSelect: (id) => update(() => active = id),
+                      onOpen: opened.add,
+                    ),
+                  ),
+                ),
+                Focus(focusNode: after, child: const Text('After')),
+              ],
+            ),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+      await tester.sendKeyEvent(LogicalKeyboardKey.tab);
+      await tester.pumpAndSettle();
+      final state = _state(tester);
+      final fitted = state.globalPositionOf('focus');
+      await tester.sendKeyEvent(LogicalKeyboardKey.arrowRight);
+      await tester.pumpAndSettle();
+      expect(state.globalPositionOf('focus'), fitted);
+      await tester.sendKeyEvent(LogicalKeyboardKey.arrowLeft);
+      await tester.pumpAndSettle();
+      for (var i = 0; i < 6; i++) {
+        await tester.sendKeyEvent(LogicalKeyboardKey.equal);
+      }
+      final bounds = tester.getRect(find.byType(KnowledgeGraphCanvas));
+      expect(bounds.contains(state.globalPositionOf('right')!), isFalse);
+      double spacing() =>
+          (state.globalPositionOf('right')! - state.globalPositionOf('focus')!)
+              .distance;
+      final zoomedSpacing = spacing();
+      await tester.sendKeyEvent(LogicalKeyboardKey.arrowRight);
+      await tester.pumpAndSettle();
+      expect(active, 'right');
+      expect(
+        bounds.deflate(20).contains(state.globalPositionOf(active)!),
+        isTrue,
+      );
+      expect(spacing(), closeTo(zoomedSpacing, 0.01));
+      await tester.sendKeyEvent(LogicalKeyboardKey.enter);
+      expect(opened, ['right']);
+      await tester.sendKeyEvent(LogicalKeyboardKey.tab);
+      await tester.pumpAndSettle();
+      expect(after.hasFocus, isTrue);
+    });
+
     testWidgets('an arrow selects the nearest node in its direction', (
       tester,
     ) async {

@@ -91,7 +91,8 @@ the whole graph only when Graph is selected. Existing custom hosts can keep
 cached scenes and their own toolbar/query controls. The canvas is keyboard
 operable: it takes focus on a click or Tab, arrow keys call `onSelect` with the
 nearest node in that direction from `activeId` (the host must move `activeId`
-to it), Enter and Space call `onOpen` for the active node, `+`, `-` and `0`
+to it). The canvas pans to reveal a keyboard selection without changing zoom.
+Enter and Space call `onOpen` for the active node. The keys `+`, `-` and `0`
 zoom and fit, and Escape dismisses the hover card. Keys with Ctrl, Cmd or Alt
 are left to the host. Richer Markdown rendering remains follow-up; ordinary
 controls are native Flutter Material navigation.

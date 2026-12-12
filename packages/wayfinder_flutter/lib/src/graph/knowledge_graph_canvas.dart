@@ -275,11 +275,12 @@ final class KnowledgeGraphCanvasState extends State<KnowledgeGraphCanvas>
 
   /// Every node with its ring and its shown label at [scale], in scene
   /// coordinates times [scale]: what Fit keeps in view.
-  Rect _extent(double scale) {
+  Rect _extent(double scale, {int? only}) {
     if (scene.nodes.isEmpty) return Rect.zero;
     var left = double.infinity, top = double.infinity;
     var right = -double.infinity, bottom = -double.infinity;
-    for (var i = 0; i < scene.nodes.length; i++) {
+    final end = only == null ? scene.nodes.length : only + 1;
+    for (var i = only ?? 0; i < end; i++) {
       final x = scene.x(i) * scale, y = scene.y(i) * scale;
       final ring =
           knowledgeGraphNodeRadius(scene, i, scale) +
@@ -303,7 +304,7 @@ final class KnowledgeGraphCanvasState extends State<KnowledgeGraphCanvas>
       top = math.min(top, y - ring);
       bottom = math.max(bottom, y + below);
     }
-    if (scene.focus case final focus?) {
+    if (scene.focus case final focus? when only == null) {
       // A local graph keeps its focus in the middle of what it frames.
       final centre = Offset(scene.x(focus), scene.y(focus)) * scale;
       final halfWidth = math.max(centre.dx - left, right - centre.dx);
@@ -340,12 +341,9 @@ final class KnowledgeGraphCanvasState extends State<KnowledgeGraphCanvas>
     return low;
   }
 
-  /// The view that frames every node and its label inside the canvas,
-  /// clear of the legend: the legend's footprint insets the canvas from
-  /// below or from the left, whichever leaves the graph larger.
-  ({double scale, Offset pan}) _fitTarget() {
-    final canvas = (Offset.zero & _size).deflate(_fitMargin);
-    final areas = _legendSize.isEmpty
+  /// Candidate frames above or beside the legend, respecting text direction.
+  List<Rect> _frames(Rect canvas) {
+    return _legendSize.isEmpty
         ? [canvas]
         : [
             // Above the legend.
@@ -371,6 +369,14 @@ final class KnowledgeGraphCanvasState extends State<KnowledgeGraphCanvas>
                 canvas.bottom,
               ),
           ];
+  }
+
+  /// The view that frames every node and its label inside the canvas,
+  /// clear of the legend: the legend's footprint insets the canvas from
+  /// below or from the left, whichever leaves the graph larger.
+  ({double scale, Offset pan}) _fitTarget() {
+    final canvas = (Offset.zero & _size).deflate(_fitMargin);
+    final areas = _frames(canvas);
     Rect? best;
     var bestScale = -1.0;
     for (final area in areas) {
@@ -605,6 +611,42 @@ final class KnowledgeGraphCanvasState extends State<KnowledgeGraphCanvas>
     return best;
   }
 
+  void _selectWithKeyboard(int index) {
+    final id = scene.nodes[index].id;
+    widget.onSelect(id);
+    // The host may decline the selection or replace the scene.
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (!mounted || !_focusNode.hasFocus || widget.activeId != id) return;
+      final active = scene.indexById[id];
+      if (active != null) _reveal(active);
+    });
+  }
+
+  /// Keep the selected ring and label visible without changing the zoom.
+  void _reveal(int index) {
+    final scale = _viewport.scale;
+    final bounds = _extent(scale, only: index).shift(_viewport.pan);
+    final canvas = (Offset.zero & _size).deflate(_fitMargin);
+    Offset? best;
+    for (final area in _frames(canvas)) {
+      if (area.width < bounds.width || area.height < bounds.height) continue;
+      final delta = Offset(
+        0.0.clamp(area.left - bounds.left, area.right - bounds.right),
+        0.0.clamp(area.top - bounds.top, area.bottom - bounds.bottom),
+      );
+      if (delta == Offset.zero) return;
+      if (best == null || delta.distanceSquared < best.distanceSquared) {
+        best = delta;
+      }
+    }
+    // On a very small canvas the label may never fit. Keep the node visible.
+    final delta = best ?? canvas.center - _screen(index);
+    _move.stop();
+    _fitted = false;
+    _viewport.set(scale, _viewport.pan + delta);
+    _viewSettled();
+  }
+
   KeyEventResult _key(FocusNode node, KeyEvent event) {
     if (event is KeyUpEvent) return KeyEventResult.ignored;
     final keys = HardwareKeyboard.instance;
@@ -624,11 +666,11 @@ final class KnowledgeGraphCanvasState extends State<KnowledgeGraphCanvas>
       if (from == null) return KeyEventResult.ignored;
       // Nothing is active yet: the first arrow selects the origin itself.
       if (scene.indexById[widget.activeId] == null) {
-        widget.onSelect(scene.nodes[from].id);
+        _selectWithKeyboard(from);
         return KeyEventResult.handled;
       }
       final next = _neighbourToward(from, direction);
-      if (next != null) widget.onSelect(scene.nodes[next].id);
+      if (next != null) _selectWithKeyboard(next);
       return KeyEventResult.handled;
     }
     final centre = _size.center(Offset.zero);
@@ -645,6 +687,7 @@ final class KnowledgeGraphCanvasState extends State<KnowledgeGraphCanvas>
         key == LogicalKeyboardKey.add ||
         key == LogicalKeyboardKey.numpadAdd) {
       _zoomAt(centre, 1.25);
+      if (scene.indexById[widget.activeId] case final active?) _reveal(active);
     } else if (key == LogicalKeyboardKey.minus ||
         key == LogicalKeyboardKey.numpadSubtract) {
       _zoomAt(centre, 0.8);
