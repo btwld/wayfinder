@@ -3,7 +3,7 @@ type: Decision
 title: Keep published documents at their paths
 description: Keep externally referenced files and anchors reachable. When a published link outlives the original document, keep a pointer to its current owner.
 status: stable
-generated: { by: claude-code/fable-5, at: "2026-11-18T13:53:00Z" }
+generated: { by: claude-code/fable-5, at: "2026-11-18T14:53:18Z" }
 sources:
   - resource: https://github.com/btwld/wayfinder/blob/be8b909cb15ba794544f0803aac975ae48e060bf/README.md#try-an-example
     title: README, "Try an example"
@@ -65,6 +65,10 @@ under `docs/adr/` and the host ownership heading in `ARCHITECTURE.md`.
 Keep those paths and that heading with links to their owners after migration.
 The [link tests](../../tool/ci/test_verify_links.py) check these destinations
 without fetching published packages.
+
+[`.github/CONTRIBUTING.md`](../../.github/CONTRIBUTING.md) is not a stub. It is
+the file GitHub shows to a person who opens an issue or a pull request, and it
+holds only a pointer to `AGENTS.md` and to [ways of working](index.md).
 
 # Why
 

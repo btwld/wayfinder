@@ -1,10 +1,11 @@
-# The 0.5 compatibility contract
+# Wayfinder compatibility contract
 
-This is the prepared contract for the 0.5 release line of each of Wayfinder's
-three packages. A prepared version is not a published release. The packages
-remain independently versioned on 0.x, where the minor version is the
-breaking-change boundary: `^0.5.0` accepts 0.5 releases, not 0.6. A Profile's
-own release is independent of all three. [Release preparation](releasing.md)
+The prepared release lines are 0.5 for `wayfinder` and `wayfinder_cli`, 0.6
+for `wayfinder_embeddings`, and 0.1 for `wayfinder_drift` and
+`wayfinder_objectbox`. Each package is independently versioned. On 0.x the
+minor version is the breaking-change boundary. For example, `^0.5.0`
+excludes 0.6. Profile releases are independent of package releases.
+[Release preparation](../knowledge/ways-of-working/release-wayfinder.md)
 and exact-source verification still decide whether a candidate can ship.
 
 ## Supported surfaces
@@ -24,9 +25,20 @@ and file-lock helpers exported by `project.dart` are included.
 [`wayfinder_embeddings.dart`](../packages/wayfinder_embeddings/lib/wayfinder_embeddings.dart),
 [`okf_knowledge.dart`](../packages/wayfinder_embeddings/lib/okf_knowledge.dart),
 [`knowledge_store.dart`](../packages/wayfinder_embeddings/lib/knowledge_store.dart),
+[`storage_driver.dart`](../packages/wayfinder_embeddings/lib/storage_driver.dart),
 [`model_cache.dart`](../packages/wayfinder_embeddings/lib/model_cache.dart), and
 test-only [`testing.dart`](../packages/wayfinder_embeddings/lib/testing.dart).
 Custom chunker, encoder, searcher and storage extension points are included.
+
+### Storage drivers
+
+[`wayfinder_drift.dart`](../packages/wayfinder_drift/lib/wayfinder_drift.dart)
+exports `DriftStore` and `SqliteGenerationFormat`. The CLI and MCP use the
+[latter for saved generations](../packages/wayfinder_drift/README.md#saved-indexes).
+[`wayfinder_objectbox.dart`](../packages/wayfinder_objectbox/lib/wayfinder_objectbox.dart)
+exports `ObjectBoxStore` for mutable stores. Its approximate search does not
+guarantee the exact top results or supply a saved-generation format. See the
+[driver's limits](../packages/wayfinder_objectbox/README.md#saved-indexes).
 
 ### Application (`wayfinder_cli`)
 
@@ -64,7 +76,7 @@ An example teaches the public API it uses; it does not establish another API.
   Profile equally. All inherited rules use the effective chain/project
   vocabulary; additions may change findings but cannot override an inherited
   rule's definition or severity. A package interpretation change follows the
-  [contract-change process](contributing.md#engine-contract-changes), including
+  [contract-change process](../knowledge/ways-of-working/change-the-engine-contract.md#engine-contract-changes), including
   a format bump when an existing package would read differently.
 - **Agent integrations:** generic skill names and the CLI installation/status
   operations remain part of the application surface. Profile skills are pinned
@@ -96,19 +108,19 @@ Search returns candidate passages with citations, not generated answers or a
 guarantee of authority, freshness, relevance or deterministic ordering among
 equal-scored candidates. The documented freshness policies and notices still
 apply. No latency, availability, corpus-size or retention service level is
-introduced by a 0.5 version.
+introduced by these versions.
 
 ## SDK and native verification
 
 The prepared packages declare Dart `>=3.11.0 <4.0.0`. The active source matrix
-analyzes and tests all three packages on Linux with Dart 3.11.0 and stable;
-stable is the canonical formatter. The stable-only Linux x64 native job runs
-model/ObjectBox integration, relocated CLI/MCP probes, the judged retrieval
-gate and no-Dart POSIX installer verification. Native execution on Dart 3.11.0
-is not an active CI guarantee.
+analyzes the workspace on Linux with Dart 3.11.0 and stable and tests the
+core, CLI, embeddings, Drift and shared storage helpers on both SDKs. Stable
+sets formatting. Stable Linux x64 jobs run the native model, ObjectBox tests,
+relocated CLI/MCP probes, judged retrieval and POSIX installer verification.
+Native execution on Dart 3.11.0 is outside those jobs.
 
 The [CI workflow](../.github/workflows/ci.yml) is the executable matrix.
-Under the [hosted runner policy](contributing.md#hosted-runner-policy), macOS
+Under the [hosted runner policy](../knowledge/ways-of-working/ration-hosted-runners.md), macOS
 and Windows source tests and native artifact verification are paused. Native
 distribution is also paused: its release contract requires Linux x64, macOS
 ARM64 and Windows x64 archives with exact-source verification. Active Linux CI
@@ -150,7 +162,7 @@ all generations are retained forever. An older ObjectBox store's compatibility
 is the specific migration the retrieval package documents and tests, not a
 promise for every possible future database schema.
 
-Release readiness is established by the [release preflight](releasing.md#release-preflight)
+Release readiness is established by the [release preflight](../knowledge/ways-of-working/release-wayfinder.md#release-preflight)
 and the remaining staged distribution checks, not by this document alone.
 
 
