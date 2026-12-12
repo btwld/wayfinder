@@ -74,6 +74,10 @@ The migration into the bundle is in progress. Until a decision or a term has a
 concept, it lives in its [ARCHITECTURE.md](ARCHITECTURE.md) entry or in
 [docs/GLOSSARY.md](docs/GLOSSARY.md); edit it there.
 
+For a retired decision number, search its literal source ID first, for
+example `git grep -ilF 'id: adr-0024' -- knowledge/`. Check the exact ID
+and read every matching concept. Use semantic search for questions.
+
 `wayfinder.lock` and installed Profile skills are ignored local state here,
 because the binding follows this repository's own branch
 ([why](knowledge/ways-of-working/judge-the-bundle-against-its-own-checkout.md)).

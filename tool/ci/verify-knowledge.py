@@ -43,18 +43,23 @@ def _json(path: Path) -> dict:
         raise GateDidNotRun(f"{path}: {error}") from error
 
 
-def chain_paths(root: Path) -> tuple[str, ...]:
+def chain_paths(root: Path, config: dict) -> tuple[str, ...]:
     """Each `source.path` in `wayfinder.json`, then each package's `extends.path`.
 
     A source or parent in another repository is refused: it would need a fetch.
     """
     paths: list[str] = []
-    for profile_id, entry in _json(root / CONFIG)["profiles"].items():
+    for profile_id, entry in config["profiles"].items():
         source = entry["source"]
         if source["git"] != ".":
             raise GateDidNotRun(
                 f"{CONFIG}: Profile {profile_id} names the source {source['git']}; "
                 "this gate binds only packages of this repository."
+            )
+        # Check the tracked binding before replacing it with a synthetic commit.
+        if source.get("ref") != "main":
+            raise GateDidNotRun(
+                f"{CONFIG}: Profile {profile_id} must name source.ref 'main'."
             )
         path = source["path"]
         while path not in paths:
@@ -78,11 +83,11 @@ def bind_working_tree(work: Path) -> Path:
     """
     if not (ROOT / BUNDLE).is_dir():
         raise GateDidNotRun(f"{BUNDLE}/ does not exist.")
-    source_repo, commit = synthetic_source(work, list(chain_paths(ROOT)))
+    config = _json(ROOT / CONFIG)
+    source_repo, commit = synthetic_source(work, list(chain_paths(ROOT, config)))
     project = work / "project"
     project.mkdir()
     shutil.copytree(ROOT / BUNDLE, project / BUNDLE)
-    config = _json(ROOT / CONFIG)
     for entry in config["profiles"].values():
         entry["source"]["git"] = str(source_repo)
         entry["source"]["ref"] = commit

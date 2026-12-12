@@ -32,6 +32,26 @@ class LinkRulesTest(unittest.TestCase):
             for issue in links.check(self.tree(files))
         ]
 
+    def test_published_readme_destinations_still_exist(self):
+        # pub.dev preserves these main links in the core, CLI and embeddings
+        # READMEs for 0.4.0 and 0.5.0-beta.1, even after a source migration.
+        tree = links.read_tree(Path(__file__).resolve().parents[2])
+        for filename in (
+            '0009-local-knowledge-retrieval.md',
+            '0010-wayfinder-cli.md',
+            '0011-wayfinder-mcp.md',
+            '0012-wayfinder-graph-projection.md',
+            '0017-dense-only-retrieval.md',
+            '0018-embeddable-libraries.md',
+            '0019-profile-aware-writes.md',
+            '0020-programmatic-adoption.md',
+        ):
+            self.assertIn('docs/adr/' + filename, tree.paths)
+        self.assertIn('ARCHITECTURE.md', tree.paths)
+        self.assertIn(
+            'embeddable-libraries-and-host-ownership-adr-0018-adr-0023',
+            links.heading_slugs(tree.text('ARCHITECTURE.md')))
+
     def test_relative_link_resolves_from_the_page_and_a_leading_slash_from_the_root(self):
         files = {
             'README.md': '[a](docs/a.md)\n',

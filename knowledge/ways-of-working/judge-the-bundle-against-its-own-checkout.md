@@ -30,6 +30,8 @@ into `knowledge/` and writes nothing else.
 ## The lock and the installed skills are not committed
 
 The root `wayfinder.json` names this repository at `"ref": "main"`.
+The gate checks this value before substituting the temporary commit. A
+missing or different ref stops the run with exit 2, even on a detached checkout.
 `wayfinder.lock`, `.claude/skills/bitwild-profile/` and
 `.agents/skills/bitwild-profile/` are ignored local state. A contributor who
 runs `wayfinder get .` resolves the local `main` branch, and plain
@@ -41,8 +43,9 @@ no lock. The gate never reads the local lock.
 [`verify-links.py`](../../tool/ci/verify-links.py) reads every text file of
 the checkout that Git does not ignore. Its rules check that relative links,
 anchors, URLs of this repository's `main`, the help links of in-repository
-Profile rules, and repository paths written as code in `knowledge/` all
-resolve. It reads no frontmatter and knows no concept type.
+Profile rules, and inline code paths in `knowledge/` with a recognized
+top-level repository prefix resolve. Use Markdown links for important paths
+because a deleted top-level name can escape the inline code check. It reads no frontmatter and knows no concept type.
 
 The checker is permanent. It does not end with the migration into
 `knowledge/`.

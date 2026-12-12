@@ -1,7 +1,7 @@
 ---
 type: Decision
 title: Keep published documents at their paths
-description: The contract, the schemas, the user guides, package guides, Profile packages and skills stay where their readers' links point; `docs/` holds only the four user guides and the two schemas.
+description: Keep externally referenced files and anchors reachable. When a published link outlives the original document, keep a pointer to its current owner.
 status: stable
 generated: { by: claude-code/fable-5, at: "2026-11-18T13:53:00Z" }
 sources:
@@ -38,7 +38,7 @@ that path.
   and the [examples](../../examples/README.md).
 - [`README.md`](../../README.md) and [`AGENTS.md`](../../AGENTS.md).
 
-## docs/ is for the four user guides and the two schemas
+## docs/ holds user guides, schemas and existing published links
 
 Nothing new lands under `docs/`. Knowledge about how Wayfinder is built,
 decided and worked on is a concept under `knowledge/`.
@@ -56,24 +56,21 @@ vocabulary and its ways of working. It holds no client data and no other
 project's knowledge. A project's knowledge belongs in that project's bundle.
 [`examples/bitwild`](../../examples/README.md) stays the illustrative project.
 
-## A deleted path gets no stub
+## Keep a pointer only for a published link
 
-A document that moves into `knowledge/` is deleted at its old path in the same
-change, with no forwarding stub. Every reader is repointed in that change.
-`python3 tool/ci/verify-links.py` fails while a Markdown link, an anchor or a
-URL of this repository's `main` still names the old path.
+Repoint in-tree readers directly to the owning concept. Remove the old file
+unless an external reader still depends on it. The published core, CLI and
+embeddings READMEs for 0.4.0 and 0.5.0-beta.1 link to eight decision files
+under `docs/adr/` and the host ownership heading in `ARCHITECTURE.md`.
+Keep those paths and that heading with links to their owners after migration.
+The [link tests](../../tool/ci/test_verify_links.py) check these destinations
+without fetching published packages.
 
 # Why
 
-A link in a released binary, a published package page, an installed skill or
-a package's `$schema` cannot be repaired after release. Keeping these
-documents in place costs a `docs/` directory that survives with four guides
-and two schemas. In exchange, the URLs that released binaries, installed
-skills and `$schema` fields carry keep working.
-
-A stub is one more document for its subject, and an unattended agent acts on
-whichever single document it opens. Deleting without a stub costs a 404 for a
-link on an already-published package page that names a deleted path.
+A released binary, installed skill or published package page cannot be
+edited in this checkout. A pointer preserves the reader's route without
+copying a decision that could drift from its owner.
 
 # Rejected
 

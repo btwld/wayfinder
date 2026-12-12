@@ -36,7 +36,10 @@ that shape.
 A concept that absorbs a numbered record cites it as a `sources` entry with
 `id: adr-00NN` and a permalink pinned at a commit. No concept takes a record
 number as its id, and no body names one.
-`grep -rl 'id: adr-00NN' knowledge/` names the concepts that own a number.
+Use the literal source ID in the checkout. For example,
+`git grep -ilF 'id: adr-0024' -- knowledge/` lists the matching files.
+Read every matching source entry and its concept. A record can have several
+owners. Semantic rank cannot establish a match or prove a number is absent.
 
 ## A concept is never deprecated
 

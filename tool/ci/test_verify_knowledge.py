@@ -28,16 +28,28 @@ class ChainPathsTest(unittest.TestCase):
         return root
 
     def test_the_real_binding_needs_its_package_and_every_parent(self):
-        self.assertEqual(gate.chain_paths(gate.ROOT), ('.wayfinder/profile', 'profiles/bitwild'))
+        config = json.loads((gate.ROOT / gate.CONFIG).read_text())
+        self.assertEqual(
+            gate.chain_paths(gate.ROOT, config), ('.wayfinder/profile', 'profiles/bitwild'))
+
+    def test_checkout_rejects_a_missing_or_changed_ref_before_substitution(self):
+        for ref in (None, 'HEAD', 'other'):
+            with self.subTest(ref=ref):
+                source = {'git': '.', 'path': 'p'}
+                if ref is not None:
+                    source['ref'] = ref
+                config = {'profiles': {'p': {'source': source}}}
+                with self.assertRaisesRegex(gate.GateDidNotRun, "source.ref 'main'"):
+                    gate.chain_paths(self.project(config, {'p': {}}), config)
 
     def test_a_source_or_parent_in_another_repository_is_refused(self):
         remote = {'profiles': {'p': {'source': {'git': 'https://example.test/p.git', 'path': 'p'}}}}
         with self.assertRaisesRegex(gate.GateDidNotRun, 'names the source https://example.test/p.git'):
-            gate.chain_paths(self.project(remote, {}))
-        local = {'profiles': {'p': {'source': {'git': '.', 'path': 'p'}}}}
+            gate.chain_paths(self.project(remote, {}), remote)
+        local = {'profiles': {'p': {'source': {'git': '.', 'ref': 'main', 'path': 'p'}}}}
         parent = {'extends': {'git': 'https://example.test/q.git', 'path': 'q'}}
         with self.assertRaisesRegex(gate.GateDidNotRun, 'extends names the repository'):
-            gate.chain_paths(self.project(local, {'p': parent}))
+            gate.chain_paths(self.project(local, {'p': parent}), local)
 
 
 class ExitCodeTest(unittest.TestCase):

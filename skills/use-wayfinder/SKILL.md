@@ -12,8 +12,8 @@ Follow the project's bundle layout and setup restrictions.
 ## 1. Discover
 
 For unknown locations or paraphrased questions, prefer available Wayfinder MCP
-search before broad listings. Use one focused question or exact known ID;
-reformulate only for a missing angle. Honor explicit Wayfinder-discovery requests.
+search before broad listings. Use one focused question and reformulate only for a
+missing angle. Honor explicit Wayfinder-discovery requests.
 MCP searches configured bundles unless launched for one; evidence folders may be
 separate bundles. Follow source links for history/provenance.
 
@@ -28,7 +28,13 @@ An explicit path selects one bundle; otherwise project configuration selects the
 Search needs the local embedding model. There is no model-free fallback. Omit
 retired CLI `--mode` and MCP `mode` fields.
 
-For a known file, read directly. For an exact metadata list or count, use MCP `query` (inline query or saved ID) or `wayfinder query --type <type> --output json`; it reads live concepts without a model/index. Check totals and `has_more`, page through results, and keep counts of whole concepts distinct from records embedded in their bodies. Saved definitions live in the consuming project’s `.wayfinder/queries/`; they do not execute computations or establish attestation. See the runtime [query guide](https://github.com/btwld/wayfinder/blob/main/docs/queries.md). Semantic top-k cannot
+For a known file, read directly. For an exact identifier, use the project's
+identifier lookup or a literal search within the permitted source files.
+Verify the complete ID and read every owner, including matches in source
+metadata. Semantic search can miss identifiers. If only ranked results are
+available, say that you could not verify the ID.
+
+For an exact metadata list or count, use MCP `query` (inline query or saved ID) or `wayfinder query --type <type> --output json`; it reads live concepts without a model/index. Check totals and `has_more`, page through results, and keep counts of whole concepts distinct from records embedded in their bodies. Saved definitions live in the consuming project’s `.wayfinder/queries/`; they do not execute computations or establish attestation. See the runtime [query guide](https://github.com/btwld/wayfinder/blob/main/docs/queries.md). Semantic top-k cannot
 prove completeness or absence. Targeted filename/keyword lookup is also useful
 after discovery. A model or index failure is not evidence that a fact is missing.
 
