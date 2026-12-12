@@ -48,7 +48,7 @@ final class KnowledgeImporter {
     final output = File(p.join(project.path, '.wayfinder-import', 'plan.json'));
     final value = <String, Object?>{
       'version': 1,
-      'source_lock_sha256': _sha256(jsonEncode(lock.toJson())),
+      'source_lock_sha256': _lockDigest(lock),
       'sources': lock.sources
           .map(
             (source) => <String, Object?>{
@@ -77,8 +77,14 @@ final class KnowledgeImporter {
         'A change set must declare version 1 and changes.',
       );
     }
+    if (value.containsKey('source_lock_sha256')) {
+      final lock = await _readLock(project);
+      if (value['source_lock_sha256'] != _lockDigest(lock)) {
+        throw const FormatException('Source lock changed since planning.');
+      }
+    }
     final root = await project.resolveSymbolicLinks();
-    final writes = <({File file, String content})>[];
+    final writes = <({String path, String content, String? expected})>[];
     final seenTargets = <String>{};
     for (final raw in (value['changes'] as List)) {
       if (raw is! Map<String, dynamic>)
@@ -88,35 +94,50 @@ final class KnowledgeImporter {
       final expected = raw['expected_sha256'];
       if (relative is! String ||
           content is! String ||
-          (expected != null && expected is! String) ||
+          expected is! String? ||
           isUnsafeRelativePath(relative)) {
         throw const FormatException(
           'Change paths must be safe project-relative paths.',
         );
       }
-      final file = await _projectFile(root, relative);
+      final file = await _projectFile(root, relative, expected);
       if (!seenTargets.add(file.path.toLowerCase())) {
         throw FormatException('Duplicate change path: $relative');
       }
-      if (await file.exists()) {
-        final current = _sha256(await file.readAsString());
-        if (expected == null || current != expected)
-          throw FormatException(
-            'Stale change set for $relative; refusing to overwrite.',
-          );
-      } else if (expected != null) {
-        throw FormatException('Expected existing file is missing: $relative');
-      }
-      writes.add((file: file, content: content));
+      writes.add((path: relative, content: content, expected: expected));
     }
+    // Test every ancestor against the complete set, independent of input order.
+    final foldedRoot = root.toLowerCase();
+    for (final target in seenTargets) {
+      var parent = p.dirname(target);
+      while (p.isWithin(foldedRoot, parent)) {
+        if (seenTargets.contains(parent)) {
+          throw FormatException(
+            'Change target $parent is a parent of $target.',
+          );
+        }
+        parent = p.dirname(parent);
+      }
+    }
+    final applied = <String>[];
     for (final write in writes) {
-      await _projectFile(root, p.relative(write.file.path, from: root));
-      await write.file.parent.create(recursive: true);
-      final temporary = File(
-        '${write.file.path}.tmp-$pid-${DateTime.now().microsecondsSinceEpoch}',
-      );
-      await temporary.writeAsString(write.content, flush: true);
-      await temporary.rename(write.file.path);
+      try {
+        final file = await _projectFile(root, write.path, write.expected);
+        await file.parent.create(recursive: true);
+        final temporary = File(
+          '${file.path}.tmp-$pid-${DateTime.now().microsecondsSinceEpoch}',
+        );
+        await temporary.create(exclusive: true);
+        await temporary.writeAsString(write.content, flush: true);
+        await temporary.rename(file.path);
+        applied.add(write.path);
+      } on Exception catch (error) {
+        if (applied.isEmpty) rethrow;
+        throw FileSystemException(
+          'Partial apply. Already wrote ${applied.join(', ')}. $error',
+          write.path,
+        );
+      }
     }
   }
 
@@ -129,9 +150,7 @@ final class KnowledgeImporter {
     if (findings.isNotEmpty) return findings;
     final manifestText = await manifestFile.readAsString();
     final manifest = SourceManifest.fromJson(manifestText);
-    final lock = SourceLockDocument.fromJson(
-      jsonDecode(await lockFile.readAsString()),
-    );
+    final lock = await _readLock(project);
     if (lock.manifestSha256 != _sha256(manifestText))
       findings.add('Source lock is stale for sources.json.');
     final expected = manifest.sources
@@ -215,7 +234,11 @@ final class KnowledgeImporter {
 
   /// Refuses existing symbolic links below the project, including the file
   /// itself: a reviewed project-relative path must not write elsewhere.
-  static Future<File> _projectFile(String root, String relative) async {
+  static Future<File> _projectFile(
+    String root,
+    String relative,
+    String? expected,
+  ) async {
     final file = File(p.normalize(p.join(root, relative)));
     if (!p.isWithin(root, file.path)) {
       throw FormatException(
@@ -225,12 +248,32 @@ final class KnowledgeImporter {
     var current = root;
     for (final segment in p.split(p.relative(file.path, from: root))) {
       current = p.join(current, segment);
-      if (await FileSystemEntity.type(current, followLinks: false) ==
-          FileSystemEntityType.link) {
+      final type = await FileSystemEntity.type(current, followLinks: false);
+      if (type == FileSystemEntityType.link) {
         throw FormatException(
           'Change path passes through a symbolic link: $relative',
         );
       }
+      if (type == FileSystemEntityType.notFound) continue;
+      final target = current == file.path;
+      final expectedType = target
+          ? FileSystemEntityType.file
+          : FileSystemEntityType.directory;
+      if (type != expectedType) {
+        throw FormatException(
+          'Expected a ${target ? 'file' : 'directory'} at $current.',
+        );
+      }
+    }
+    if (await file.exists()) {
+      final current = _sha256(await file.readAsString());
+      if (expected == null || current != expected) {
+        throw FormatException(
+          'Stale change set for $relative; refusing to overwrite.',
+        );
+      }
+    } else if (expected != null) {
+      throw FormatException('Expected existing file is missing: $relative');
     }
     return file;
   }
@@ -256,6 +299,9 @@ final class KnowledgeImporter {
         'Failed to $operation: ${result.stderr}',
       );
   }
+
+  static String _lockDigest(SourceLockDocument lock) =>
+      _sha256(jsonEncode(lock.toJson()));
 
   static String _sha256(String value) =>
       sha256.convert(utf8.encode(value)).toString();
