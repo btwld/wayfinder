@@ -18,8 +18,8 @@
 /// - `resolution-busy`, a `ProfileResolutionBusyException`, when another
 ///   `get` holds the project's lock, or the Profile cache stays locked past
 ///   its timeout;
-/// - `resolution-stale` when the configuration, lock or Profile cache changed
-///   after a plan;
+/// - `resolution-stale` when the configuration, lock, data directory,
+///   Profile cache or planned skill targets changed after a plan;
 /// - `fetch-required`, a `ProfileFetchRequiredException`, when a plan would
 ///   clone or refresh a Profile source that the request is offline for or
 ///   its fetch policy refused;

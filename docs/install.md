@@ -151,6 +151,7 @@ Install and verify the commands first. From the consuming project, in Claude Cod
 The plugin includes the author, adopt, assess, use-wayfinder and create-profile
 skill family and registers the Wayfinder MCP server. `/mcp` should list `wayfinder`. Its tools are `validate`,
 `index`, `search` and `graph`. By default it serves all configured project bundles.
+Validation may restore a locked Profile package from local Git without a fetch.
 Set `WAYFINDER_KNOWLEDGE_DIR` only to restrict it to one explicit bundle, and
 `WAYFINDER_EXECUTABLE` when the executable
 is outside `PATH`.

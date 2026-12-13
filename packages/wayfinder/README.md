@@ -254,8 +254,9 @@ Future<void> main() async {
   `config-missing` rather than binding the outer project's configuration.
 - `WayfinderProfileResolver` resolves Git Profile sources. `plan` may fetch
   into the cache but writes nothing in the project; `apply` writes the lock and
-  Profile skills, and refuses a plan whose configuration, lock or cache changed
-  since; `resolve` is both. `select` reads the lock and the cache for
+  Profile skills. Apply must use the same data directory and rechecks the
+  configuration, lock, cache and reviewed skill changes. Replan after
+  `resolution-stale`. `resolve` performs both steps. `select` reads the lock and the cache for
   validation and never runs Git. `validateWithProfileSources` selects and
   validates; on a cache Wayfinder 0.2 wrote, it first copies the missing
   package files out of the cached mirrors with `restoreCachedPackages`,
@@ -718,12 +719,16 @@ Future<void> main() async {
 - `apply` writes `wayfinder.json`, `wayfinder.lock`, the seeded bundle
   (`index.md`, `log.md` and any seed concepts the host passes), the Profile
   skills and, unless the request says otherwise or `.gitignore` already lists
-  it, a `knowledge/.okf.lock` line in `.gitignore`, then runs `hostStep`. It
+  it, a `<bundle>/.okf.lock` line in `.gitignore`, then runs `hostStep`. It
   refuses a plan with conflicts or whose inputs changed, before writing. It
   holds the project's `get` lock throughout, so a `get` already running stops
   it with `resolution-busy` before anything is written. It undoes earlier
   steps when one fails or `cancel` fires, and reports a failed undo as
-  `undo-failed`; rollback failure can leave partial writes. It then releases
+  `undo-failed`. Cleanup preserves changed files, unexpected children and
+  the OKF lock. Inspect reported paths and surviving backups before retrying.
+  Independent editors do not participate in the project lock. File checks
+  and native replacement are separate operations, so concurrent changes
+  can still leave partial writes. It then releases
   the project lock and validates: `PASS` completes adoption. A validation that cannot run,
   such as one the assessor stops, fails only the `validate` step, with its
   `code`, and undoes nothing.

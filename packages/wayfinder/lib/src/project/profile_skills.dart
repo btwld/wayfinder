@@ -2,11 +2,15 @@ import 'dart:convert';
 import 'dart:io';
 import 'dart:typed_data';
 
+import 'package:collection/collection.dart';
+import 'package:crypto/crypto.dart';
 import 'package:path/path.dart' as p;
 
 import '../profile_package.dart';
 import '../validation.dart' show SelectedProfile;
-import 'profile_resolver.dart' show ProfileSkillDirectoriesException;
+import 'exception.dart';
+import 'profile_resolver.dart'
+    show ProfileSkillDirectoriesException, WayfinderProfileResolutionException;
 
 /// The locked revision a Profile skill comes from, as its marker records it.
 typedef SkillRevision = ({ProfileId id, String release, String commit});
@@ -106,7 +110,7 @@ final class MaterializedSkill {
   /// Project-relative, as `.claude/skills/<id>` and `.agents/skills/<id>`.
   final List<String> directories;
 
-  /// Whether `get` replaced its directories: false when every directory
+  /// Whether `get` wrote any of its directories: false when every directory
   /// already held the locked revision, and always false after a plan that
   /// left skills alone (`ProfileResolutionPlan.includesSkills` false), where
   /// it says only that the skill was not touched.
@@ -118,6 +122,234 @@ final class MaterializedSkill {
     'written': written,
   };
 }
+
+typedef _Root = ({String root, String? real});
+typedef _Removal = ({String path, String? reported, SkillRevision revision});
+
+/// The skills a resolver inspected, including the real paths used for writes.
+/// Keep logical paths for reporting, even if both names share a directory.
+final class SkillPlan {
+  SkillPlan._(
+    this._project,
+    this._revisions,
+    this._roots,
+    this.directories,
+    this._removals,
+  );
+
+  final String _project;
+  final List<SkillRevision> _revisions;
+  final List<_Root> _roots;
+  final Map<ProfileId, List<ProfileSkillDirectory>> directories;
+  final List<_Removal> _removals;
+
+  final _fingerprints = <String, Digest>{};
+
+  /// A marker grants ownership, but it does not identify the files someone
+  /// approved for replacement. Inspect each physical tree at most once.
+  Future<void> captureChanges() async {
+    final affected = <String>{
+      for (final id in directories.keys)
+        for (final directory in changes(id))
+          if (directory.installed != null) _target(directory),
+      for (final removal in _removals) removal.path,
+    };
+    for (final path in affected) {
+      for (final (:root, :real) in _roots) {
+        if (real != null && (p.equals(real, path) || p.isWithin(path, real))) {
+          throw WayfinderProfileResolutionException(
+            'The Profile skill directory $path contains the skill root $root.',
+          );
+        }
+      }
+      _fingerprints[path] = await _fingerprint(path);
+    }
+  }
+
+  Future<void> checkTarget(String path) async {
+    final expected = _fingerprints[path];
+    if (expected == null || await _fingerprint(path) != expected) {
+      throw _skillsChanged;
+    }
+  }
+
+  Future<bool> matchesBackup(String original, String backup) async {
+    final expected = _fingerprints[original];
+    try {
+      return expected != null && await _fingerprint(backup) == expected;
+    } on WayfinderException {
+      return false;
+    }
+  }
+
+  static Future<Digest> _fingerprint(String path) async {
+    await ProfileSkills._checkRoot(p.dirname(path));
+    try {
+      if (await FileSystemEntity.type(path, followLinks: false) !=
+          FileSystemEntityType.directory) {
+        throw _skillsChanged;
+      }
+      final entries = <String>[];
+      await for (final entry in Directory(
+        path,
+      ).list(recursive: true, followLinks: false)) {
+        final name = p.relative(entry.path, from: path);
+        final type = await FileSystemEntity.type(
+          entry.path,
+          followLinks: false,
+        );
+        final value = switch (type) {
+          FileSystemEntityType.file => [
+            'file',
+            (await entry.stat()).mode,
+            (await sha256.bind(File(entry.path).openRead()).single).toString(),
+          ],
+          FileSystemEntityType.directory => [
+            'directory',
+            (await entry.stat()).mode,
+          ],
+          FileSystemEntityType.link => [
+            'link',
+            await Link(entry.path).target(),
+          ],
+          _ => throw _skillsChanged,
+        };
+        entries.add(jsonEncode([name, ...value]));
+      }
+      entries.sort();
+      return sha256.convert(
+        utf8.encode(
+          jsonEncode([(await Directory(path).stat()).mode, ...entries]),
+        ),
+      );
+    } on FileSystemException {
+      throw _skillsChanged;
+    }
+  }
+
+  static Future<SkillPlan> inspect(
+    String project,
+    List<SkillRevision> revisions, {
+    bool readOnly = false,
+    bool prepared = false,
+  }) async {
+    final roots = await ProfileSkills._resolvedRoots(project);
+    final directories = {
+      for (final revision in revisions)
+        revision.id: [
+          for (final (:root, :real) in roots)
+            await ProfileSkills._inspect(
+              project,
+              root,
+              revision,
+              outside: real == null,
+              realRoot: readOnly ? null : real,
+            ),
+        ],
+    };
+    return SkillPlan._(
+      project,
+      revisions,
+      roots,
+      directories,
+      !readOnly && !prepared
+          ? await ProfileSkills._prunable(roots, directories.keys.toSet())
+          : [],
+    );
+  }
+
+  List<String> get removed => [for (final entry in _removals) ?entry.reported];
+
+  Iterable<ProfileSkillDirectory> changes(ProfileId id) =>
+      directories[id]!.where(
+        (d) =>
+            d.state == ProfileSkillDirectoryState.missing ||
+            d.state == ProfileSkillDirectoryState.stale,
+      );
+
+  String _target(ProfileSkillDirectory directory) => p.join(
+    _roots.firstWhere((r) => r.root == directory.root).real!,
+    directory.profile.value,
+  );
+
+  Map<String, String> get targets => {
+    for (final id in directories.keys)
+      for (final directory in changes(id)) directory.path: _target(directory),
+  };
+
+  List<ProfileSkillDirectory> problems(Iterable<ProfileId> ids) => [
+    for (final id in ids)
+      for (final directory in directories[id]!)
+        if (directory.state == ProfileSkillDirectoryState.unmarked ||
+            directory.state == ProfileSkillDirectoryState.outside)
+          directory,
+  ];
+
+  /// Adoption moves replacements aside before applying. Its prepared targets
+  /// must now be empty, and backups are not candidates for removal.
+  Future<void> check({bool prepared = false}) async {
+    final now = await inspect(_project, _revisions, prepared: prepared);
+    final refused = now.problems(directories.keys);
+    if (refused.isNotEmpty) throw ProfileSkillDirectoriesException(refused);
+    if (!const ListEquality<_Root>().equals(_roots, now._roots) ||
+        (!prepared &&
+            !const ListEquality<_Removal>().equals(_removals, now._removals))) {
+      throw _skillsChanged;
+    }
+    if (directories.isNotEmpty) {
+      for (final root in _roots) {
+        await ProfileSkills._checkRoot(root.real!);
+      }
+    }
+    for (final id in directories.keys) {
+      final planned = directories[id]!;
+      final actual = now.directories[id]!;
+      for (var i = 0; i < planned.length; i++) {
+        final expected =
+            prepared && planned[i].state == ProfileSkillDirectoryState.stale
+            ? null
+            : planned[i].installed;
+        if (actual[i].installed != expected) throw _skillsChanged;
+      }
+    }
+    if (!prepared) {
+      for (final path in _fingerprints.keys) {
+        await checkTarget(path);
+      }
+    }
+  }
+
+  Future<void> install(
+    SkillRevision revision,
+    List<SkillFile> files, {
+    required bool prepared,
+    void Function(Directory installed)? onInstalled,
+  }) {
+    final expected = {
+      for (final d in changes(revision.id))
+        d.root: prepared ? null : d.installed,
+    };
+    return ProfileSkills._write(
+      [
+        for (final root in _roots)
+          if (expected.containsKey(root.root)) root,
+      ],
+      revision,
+      files,
+      expected: expected,
+      beforeReplace: checkTarget,
+      onInstalled: onInstalled,
+    );
+  }
+
+  Future<List<String>> prune() =>
+      ProfileSkills._remove(_removals, beforeRemove: checkTarget);
+}
+
+const _skillsChanged = WayfinderException(
+  'resolution-stale',
+  'The Profile skill directories changed after resolution was planned.',
+);
 
 /// The project's copies of Profile skills. Each Profile owns the directory
 /// named by its id under each agent root, so no two Profiles share a write.
@@ -192,10 +424,17 @@ abstract final class ProfileSkills {
     String root,
     SkillRevision revision, {
     required bool outside,
+    String? realRoot,
   }) async {
     final path = '$root/${revision.id.value}';
-    final directory = Directory(p.join(projectRoot, path));
-    final marked = await _markedRevision(directory);
+    final directory = Directory(
+      p.join(realRoot ?? p.join(projectRoot, root), revision.id.value),
+    );
+    // Read-only status follows links. Only a physical directory and regular
+    // marker establish ownership for a planned write.
+    final marked = realRoot == null
+        ? await _revisionIn(File(p.join(directory.path, marker)))
+        : await _ownedRevision(directory);
     final installed = marked?.id == revision.id ? marked : null;
     return ProfileSkillDirectory(
       profile: revision.id,
@@ -373,9 +612,7 @@ abstract final class ProfileSkills {
   /// symbolic link places it outside, as [escaping] reports it. [write] and
   /// [prune] then work under that real path, so a link changed after the
   /// check does not move them.
-  static Future<List<({String root, String? real})>> _resolvedRoots(
-    String projectRoot,
-  ) async {
+  static Future<List<_Root>> _resolvedRoots(String projectRoot) async {
     final project = await Directory(projectRoot).resolveSymbolicLinks();
     return [
       for (final root in roots)
@@ -392,7 +629,10 @@ abstract final class ProfileSkills {
   /// [path] with every symbolic link resolved, appending the segments that
   /// do not exist yet to the nearest existing ancestor; null when a link
   /// does not resolve.
-  static Future<String?> _realPath(String path) async {
+  static Future<String?> _realPath(
+    String path, {
+    bool directory = false,
+  }) async {
     final missing = <String>[];
     var existing = path;
     while (await FileSystemEntity.type(existing, followLinks: false) ==
@@ -401,6 +641,7 @@ abstract final class ProfileSkills {
       existing = p.dirname(existing);
     }
     try {
+      if (directory && !await Directory(existing).exists()) return null;
       return p.joinAll([
         await Directory(existing).resolveSymbolicLinks(),
         ...missing,
@@ -408,6 +649,12 @@ abstract final class ProfileSkills {
     } on FileSystemException {
       return null;
     }
+  }
+
+  /// Only write through the physical parent we inspected. A file in place
+  /// of a missing ancestor also invalidates a planned destination.
+  static Future<void> _checkRoot(String real) async {
+    if (await _realPath(real, directory: true) != real) throw _skillsChanged;
   }
 
   /// Why `get` may not install Profile skills under [projectRoot], or null
@@ -452,9 +699,17 @@ abstract final class ProfileSkills {
     String projectRoot,
     SkillRevision revision,
     List<SkillFile> files,
-  ) async {
+  ) async => _write(await _resolvedRoots(projectRoot), revision, files);
+
+  static Future<void> _write(
+    List<_Root> resolved,
+    SkillRevision revision,
+    List<SkillFile> files, {
+    Map<String, SkillRevision?>? expected,
+    Future<void> Function(String path)? beforeReplace,
+    void Function(Directory installed)? onInstalled,
+  }) async {
     final id = revision.id.value;
-    final resolved = await _resolvedRoots(projectRoot);
     final escaped = [
       for (final (:root, :real) in resolved)
         if (real == null) root,
@@ -480,9 +735,11 @@ abstract final class ProfileSkills {
             '64 KiB',
       );
     }
+    final seen = <String>{};
     final writes = [
       for (final (:root, :real) in resolved)
-        _StagedWrite(root, Directory(p.join(real!, id)), files),
+        if (seen.add(real!))
+          _StagedWrite(root, Directory(p.join(real, id)), files),
     ];
     for (final write in writes) {
       for (final (:file, :path) in write.targets) {
@@ -504,13 +761,27 @@ abstract final class ProfileSkills {
             state: ProfileSkillDirectoryState.unmarked,
           ),
         ]);
-    for (final write in writes) {
-      if (await _occupied(write.target) && !await _owned(write.target, id)) {
-        throw unmarked(write);
+    Future<bool> checkTarget(_StagedWrite write) async {
+      await _checkRoot(write.target.parent.path);
+      final occupied = await _occupied(write.target);
+      final installed = occupied ? await _ownedRevision(write.target) : null;
+      if (occupied && installed?.id != revision.id) throw unmarked(write);
+      if (expected != null && installed != expected[write.root]) {
+        throw _skillsChanged;
+      }
+      return occupied;
+    }
+
+    // The resolver checked every root before writing the lock. Direct
+    // callers still need a preflight of both before replacing either.
+    if (expected == null) {
+      for (final write in writes) {
+        await checkTarget(write);
       }
     }
     for (final write in writes) {
       final _StagedWrite(:target, :staged, :old, :targets) = write;
+      await _checkRoot(target.parent.path);
       await target.parent.create(recursive: true);
       try {
         await _createMarked(staged, revision);
@@ -533,8 +804,8 @@ abstract final class ProfileSkills {
           }
         }
         Directory? previous;
-        if (await _occupied(target)) {
-          if (!await _owned(target, id)) throw unmarked(write);
+        if (await checkTarget(write)) {
+          await beforeReplace?.call(target.path);
           previous = await target.rename(old);
         }
         try {
@@ -543,6 +814,7 @@ abstract final class ProfileSkills {
           await previous?.rename(target.path);
           rethrow;
         }
+        onInstalled?.call(target);
         await previous?.delete(recursive: true);
       } on Object {
         if (await staged.exists()) await staged.delete(recursive: true);
@@ -559,12 +831,23 @@ abstract final class ProfileSkills {
     String projectRoot,
     Set<ProfileId> keep,
   ) async {
-    final removed = <String>[];
-    for (final (:entry, :reported) in await _prunable(projectRoot, keep)) {
+    return _remove(await _prunable(await _resolvedRoots(projectRoot), keep));
+  }
+
+  static Future<List<String>> _remove(
+    List<_Removal> candidates, {
+    Future<void> Function(String path)? beforeRemove,
+  }) async {
+    final seen = <String>{};
+    for (final (:path, :revision, reported: _) in candidates) {
+      if (!seen.add(path)) continue;
+      final entry = Directory(path);
+      await _checkRoot(entry.parent.path);
+      if (await _ownedRevision(entry) != revision) throw _skillsChanged;
+      await beforeRemove?.call(path);
       await entry.delete(recursive: true);
-      if (reported case final path?) removed.add(path);
     }
-    return removed;
+    return [for (final entry in candidates) ?entry.reported];
   }
 
   /// What [prune] would delete and report, without deleting anything.
@@ -572,16 +855,19 @@ abstract final class ProfileSkills {
     String projectRoot,
     Set<ProfileId> keep,
   ) async => [
-    for (final (entry: _, :reported) in await _prunable(projectRoot, keep))
-      ?reported,
+    for (final entry in await _prunable(
+      await _resolvedRoots(projectRoot),
+      keep,
+    ))
+      ?entry.reported,
   ];
 
-  static Future<List<({Directory entry, String? reported})>> _prunable(
-    String projectRoot,
+  static Future<List<_Removal>> _prunable(
+    List<_Root> roots,
     Set<ProfileId> keep,
   ) async {
-    final found = <({Directory entry, String? reported})>[];
-    for (final (:root, :real) in await _resolvedRoots(projectRoot)) {
+    final found = <_Removal>[];
+    for (final (:root, :real) in roots) {
       if (real == null) continue;
       final parent = Directory(real);
       if (!await parent.exists()) continue;
@@ -593,12 +879,14 @@ abstract final class ProfileSkills {
         final interrupted = _stagingNamePattern.firstMatch(name)?[1];
         final id = interrupted ?? (name.startsWith('.') ? null : name);
         if (id == null ||
-            (interrupted == null && keep.any((kept) => kept.value == id)) ||
-            !await _owned(entry, id)) {
+            (interrupted == null && keep.any((kept) => kept.value == id))) {
           continue;
         }
+        final revision = await _ownedRevision(entry);
+        if (revision == null || revision.id.value != id) continue;
         found.add((
-          entry: entry,
+          path: entry.path,
+          revision: revision,
           reported: interrupted == null ? '$root/$name' : null,
         ));
       }
@@ -631,12 +919,20 @@ abstract final class ProfileSkills {
   }
 
   static Future<bool> _owned(Directory directory, String id) async =>
-      (await _markedRevision(directory))?.id.value == id;
+      (await _ownedRevision(directory))?.id.value == id;
 
   /// The revision [directory]'s marker records; null without a marker, or
   /// with one that cannot be read or parsed, which marks no revision.
-  static Future<SkillRevision?> _markedRevision(Directory directory) =>
-      _revisionIn(File(p.join(directory.path, marker)));
+  static Future<SkillRevision?> _ownedRevision(Directory directory) async {
+    if (await FileSystemEntity.type(directory.path, followLinks: false) !=
+        FileSystemEntityType.directory) {
+      return null;
+    }
+    return _revisionIn(
+      File(p.join(directory.path, marker)),
+      followLinks: false,
+    );
+  }
 
   /// Far more than any [markerText] of a real release; a larger file is
   /// never read whole, and [write] refuses a revision whose marker would be

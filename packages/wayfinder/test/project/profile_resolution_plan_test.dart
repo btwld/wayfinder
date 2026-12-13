@@ -347,6 +347,204 @@ void main() {
   });
 
   group('apply refuses a plan whose inputs changed', () {
+    Future<void> stale(ProfileResolutionPlan plan) async {
+      final before = await fileSnapshot(project.path);
+      await expectLater(resolver.apply(plan), failsWith('resolution-stale'));
+      expect(await fileSnapshot(project.path), before);
+    }
+
+    Future<void> mark(String id, String commit) async {
+      final marker = File(
+        p.join(project.path, '.agents/skills', id, ProfileSkills.marker),
+      );
+      await marker.parent.create(recursive: true);
+      await marker.writeAsString(
+        ProfileSkills.markerText((
+          id: ProfileId.parse(id),
+          release: '1',
+          commit: commit,
+        )),
+      );
+    }
+
+    test('another data directory cannot apply this plan', () async {
+      final plan = await resolver.plan(project.path);
+      final other = WayfinderProfileResolver(
+        dataDirectory: Directory(p.join(temp.path, 'other')),
+      );
+      await expectLater(other.apply(plan), failsWith('resolution-stale'));
+      expect(await lockFile().exists(), isFalse);
+      expect(await other.dataDirectory.exists(), isFalse);
+      await WayfinderProfileResolver(
+        dataDirectory: Directory(p.join(data.path, '.')),
+      ).apply(plan);
+      expect(await lockFile().exists(), isTrue);
+    });
+
+    test('a file now blocks the planned root', () async {
+      final plan = await resolver.plan(project.path);
+      await File(p.join(project.path, '.agents')).writeAsString('mine');
+      await stale(plan);
+    });
+
+    test('a current skill has disappeared', () async {
+      await resolver.resolve(project.path);
+      final plan = await resolver.plan(project.path, lockedOnly: true);
+      await Directory(
+        p.join(project.path, plan.skillDirectories.last.path),
+      ).delete(recursive: true);
+      await stale(plan);
+    });
+
+    test('a new retirement needs another preview', () async {
+      final plan = await resolver.plan(project.path);
+      await mark('retired', 'a' * 40);
+      await stale(plan);
+    });
+
+    test('a retirement lost its ownership marker', () async {
+      await mark('retired', 'a' * 40);
+      final plan = await resolver.plan(project.path);
+      final path = p.join(project.path, plan.removedSkills.single);
+      await File(p.join(path, ProfileSkills.marker)).delete();
+      await File(p.join(path, 'mine')).writeAsString('saved');
+      await stale(plan);
+    });
+
+    test('an interrupted stage appeared after preview', () async {
+      final plan = await resolver.plan(project.path);
+      await mark('retired', 'a' * 40);
+      final root = p.join(project.path, '.agents/skills');
+      await Directory(
+        p.join(root, 'retired'),
+      ).rename(p.join(root, '.retired.staged-1-1'));
+      await stale(plan);
+    });
+
+    for (final id in ['retired', _bitwild.value]) {
+      test(
+        'skill content in $id changed without touching the marker',
+        () async {
+          await mark(id, 'a' * 40);
+          final skill = File(
+            p.join(project.path, '.agents/skills', id, 'SKILL.md'),
+          );
+          await skill.writeAsString('original');
+          final plan = await resolver.plan(project.path);
+          await skill.writeAsString('my edits');
+          await stale(plan);
+          expect(await skill.readAsString(), 'my edits');
+          expect(await lockFile().exists(), isFalse);
+        },
+      );
+
+      test('a target cannot enclose an active skill root inside $id', () async {
+        await mark(id, 'a' * 40);
+        final enclosing = p.join(project.path, '.agents/skills', id);
+        final nested = id == 'retired'
+            ? enclosing
+            : p.join(enclosing, 'nested');
+        await Directory(nested).create(recursive: true);
+        await Directory(p.join(project.path, '.claude')).create();
+        await Link(p.join(project.path, '.claude/skills')).create(nested);
+        final before = await fileSnapshot(project.path);
+        await expectLater(
+          resolver.resolve(project.path),
+          throwsA(
+            isA<WayfinderProfileResolutionException>().having(
+              (error) => error.message,
+              'message',
+              contains('contains the skill root'),
+            ),
+          ),
+        );
+        expect(await fileSnapshot(project.path), before);
+        expect(await lockFile().exists(), isFalse);
+      }, skip: Platform.isWindows ? 'needs symbolic links' : false);
+
+      test('the installed revision of $id changed', () async {
+        await mark(id, 'a' * 40);
+        final plan = await resolver.plan(project.path);
+        await mark(id, 'b' * 40);
+        await stale(plan);
+      });
+    }
+
+    test('an aliased skill file became a link to identical bytes', () async {
+      await mark(_bitwild.value, 'a' * 40);
+      final root = p.join(project.path, '.agents/skills');
+      await Directory(p.join(project.path, '.claude')).create();
+      await Link(p.join(project.path, '.claude/skills')).create(root);
+      final skill = File(p.join(root, _bitwild.value, 'SKILL.md'));
+      await skill.writeAsString('same');
+      final plan = await resolver.plan(project.path);
+      final other = await skill.rename(p.join(temp.path, 'other'));
+      final link = await Link(skill.path).create(other.path);
+      await stale(plan);
+      expect(await link.target(), other.path);
+      expect(await other.readAsString(), 'same');
+    }, skip: Platform.isWindows ? 'needs symbolic links' : false);
+
+    test('a redirected skill root still inside the project', () async {
+      final plan = await resolver.plan(project.path);
+      final shared = await Directory(p.join(project.path, 'shared')).create();
+      await Directory(p.join(project.path, '.agents')).create();
+      await Link(p.join(project.path, '.agents/skills')).create(shared.path);
+      await stale(plan);
+      expect(await shared.list().toList(), isEmpty);
+    }, skip: Platform.isWindows ? 'needs symbolic links' : false);
+
+    test('unowned directories still get their explicit refusal', () async {
+      final plan = await resolver.plan(project.path);
+      final mine = File(
+        p.join(project.path, plan.skillDirectories.last.path, 'SKILL.md'),
+      );
+      await mine.parent.create(recursive: true);
+      await mine.writeAsString('mine');
+      await expectLater(
+        resolver.apply(plan),
+        throwsA(isA<ProfileSkillDirectoriesException>()),
+      );
+      expect(await lockFile().exists(), isFalse);
+      expect(await mine.readAsString(), 'mine');
+    });
+
+    test('a plan without skills ignores changed skill inputs', () async {
+      final plan = await resolver.plan(project.path, skills: false);
+      await mark('retired', 'a' * 40);
+      await mark(_bitwild.value, 'a' * 40);
+      final before = await fileSnapshot(project.path);
+      await resolver.apply(plan);
+      final after = await fileSnapshot(project.path);
+      expect(after.remove('wayfinder.lock'), isNotNull);
+      expect(after, before);
+    });
+
+    for (final existing in [true, false]) {
+      test(
+        'a ${existing ? 'matching' : 'dangling'} link replaced the planned lock target',
+        () async {
+          if (existing) await lockFile().writeAsString('invalid lock');
+          final plan = await resolver.plan(project.path);
+          expect(plan.lockChanged, isTrue);
+          final target = p.join(temp.path, 'original');
+          if (existing) await lockFile().rename(target);
+          final link = await Link(lockFile().path).create(target);
+          await expectLater(
+            resolver.apply(plan),
+            failsWith('resolution-stale'),
+          );
+          expect(await link.target(), target);
+          expect(await File(target).exists(), existing);
+          expect(
+            await Directory(p.join(project.path, '.agents')).exists(),
+            isFalse,
+          );
+        },
+        skip: Platform.isWindows ? 'needs symbolic links' : false,
+      );
+    }
+
     test('wayfinder.json', () async {
       final plan = await resolver.plan(project.path);
       final config = File(p.join(project.path, 'wayfinder.json'));

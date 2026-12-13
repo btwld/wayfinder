@@ -78,7 +78,16 @@ Future<Directory> emptyRepository(Directory temp) async {
 /// Commits everything in [repository], so `git status` starts clean.
 Future<void> commitAll(String repository) async {
   await fixtureGit(repository, ['add', '-A']);
-  await fixtureGit(repository, ['commit', '-q', '-m', 'Fixture']);
+  // Tests snapshot the entire repository immediately after the commit.
+  // Background Git maintenance can remove objects/maintenance.lock mid-read.
+  await fixtureGit(repository, [
+    '-c',
+    'maintenance.auto=false',
+    'commit',
+    '-q',
+    '-m',
+    'Fixture',
+  ]);
 }
 
 /// `git status --porcelain` with every untracked file listed.
@@ -109,4 +118,27 @@ Future<void> _identify(String repository) async {
   await fixtureGit(repository, ['config', 'user.email', 'test@example.test']);
   await fixtureGit(repository, ['config', 'user.name', 'Wayfinder Test']);
   await fixtureGit(repository, ['config', 'commit.gpgsign', 'false']);
+}
+
+Future<void> chmod(String mode, String path) async {
+  final result = await Process.run('chmod', [mode, path]);
+  if (result.exitCode != 0) throw StateError('chmod failed: ${result.stderr}');
+}
+
+/// Probe the filesystem independently of the reported rollback outcome.
+Future<bool> deletionDeniedInReadOnlyDirectory(Directory temp) async {
+  final directory = await temp.createTemp('read-only-');
+  final canary = await File(p.join(directory.path, 'canary')).create();
+  try {
+    await chmod('555', directory.path);
+    try {
+      await canary.delete();
+      return false;
+    } on FileSystemException {
+      return true;
+    }
+  } finally {
+    await chmod('755', directory.path);
+    await directory.delete(recursive: true);
+  }
 }
