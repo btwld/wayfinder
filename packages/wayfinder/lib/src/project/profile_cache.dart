@@ -247,6 +247,15 @@ final class ProfileMirrorCache {
   }
 
   Future<Map<String, Object?>> _observe(Directory mirror, DateTime now) async {
+    // Managed mirrors are standalone bare repositories. Even --local can
+    // read another directory's config through a link or a commondir file.
+    Future<FileSystemEntityType> type(String name) =>
+        FileSystemEntity.type(p.join(mirror.path, name), followLinks: false);
+    if (await type('config') != FileSystemEntityType.file ||
+        await type('commondir') != FileSystemEntityType.notFound ||
+        await type('config.worktree') == FileSystemEntityType.link) {
+      throw const FormatException('Cannot establish standalone mirror config');
+    }
     // Config lookup only: never contact origin, and do not read global config
     // or expand includes while discovering a legacy entry's source. Pin the
     // Git directory so an invalid entry cannot discover an enclosing repo.

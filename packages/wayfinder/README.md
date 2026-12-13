@@ -272,8 +272,9 @@ Future<void> main() async {
   It skips held locks and returns candidates, removals, busy paths and errors.
   Legacy mirrors get an observation grace period; bookkeeping is best-effort.
   `dryRun: true` writes nothing. Package snapshots, symlinks and unknown staging
-  directories survive; lookup failures preserve entries. Reinstalling skills
-  after eviction may require fetching.
+  directories survive. Lookup failures preserve entries. Reinstalling a skill
+  may require a fetch and can fail if eviction removed the only copy of the
+  locked commit.
 - `status(root)` says, offline and without Git, where each binding's Profile
   stands as `select` would find it: a `ProfileBindingState` (`resolved`,
   `lock-missing`, `lock-stale`, `cache-missing`, `package-invalid`,
