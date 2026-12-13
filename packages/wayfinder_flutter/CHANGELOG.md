@@ -1,8 +1,15 @@
 # 0.2.0 (unreleased)
 
-- Make `KnowledgeGraphCanvas` keyboard operable: focus on click or Tab with a
-  visible ring, arrow keys select the nearest node in that direction through
-  `onSelect`, Enter/Space open the active node, `+`/`-`/`0` zoom and fit.
+- Give `KnowledgeGraphCanvas` a visible focus ring on keyboard navigation.
+  Arrows select by direction and Page Down and Page Up cycle through every
+  node. Enter and Space open the active node. `+`, `-` and `0` zoom and fit.
+
+- Reopen a file selected during refresh from the new lease when present.
+  Drain late acquisition and release even when a listener closes the reader
+  during the initial refresh notification.
+
+- Build wide file rows on demand, skip superseded graph layouts and reuse
+  completed layouts within a bundle and lease.
 
 - Show uncaptured local files with their byte size and capture reason in wide
   and narrow file selection. Oversized documents/attachment bundles no longer

@@ -59,11 +59,65 @@ attester: {resource: ./data.md#check}
       expect(
         graph.edges
             .where((edge) => edge.source == 'calc')
-            .map((edge) => edge.target),
-        everyElement('data'),
+            .map((edge) => (edge.origin, edge.target)),
+        unorderedEquals([for (final origin in written.keys) (origin, 'data')]),
       );
     },
   );
+  test(
+    'duplicate links preserve order and source paths stay relative to the referring concept',
+    () async {
+      for (final dir in ['one', 'two']) {
+        await write('knowledge/$dir/data.md', '---\ntype: Guide\n---\nData');
+        await write('knowledge/$dir/ref.md', '''---
+type: Guide
+sources:
+  - id: a
+    resource: ./data.md
+relationships:
+  - relationship: mentions
+    resource: ./data.md
+  - relationship: mentions
+    resource: ./data.md
+  - relationship: explains
+    resource: ./data.md
+---
+[a](./data.md)
+''');
+      }
+      final project = await LocalKnowledgeProject.open(root: root, id: 'p');
+      addTearDown(project.close);
+      final bundle = (await project.refresh()).bundles.single;
+      for (final dir in ['one', 'two']) {
+        final ref = await bundle.concept('$dir/ref');
+        expect(ref.sources.single.path, 'knowledge/$dir/data.md');
+        expect(
+          ref.relationships.map(
+            (edge) => (edge.relationship, edge.target, edge.conceptId),
+          ),
+          [
+            ('mentions', './data.md', '$dir/data'),
+            ('mentions', './data.md', '$dir/data'),
+            ('explains', './data.md', '$dir/data'),
+          ],
+        );
+        final data = await bundle.concept('$dir/data');
+        expect(
+          data.backlinks.map(
+            (edge) => (edge.conceptId, edge.origin, edge.relationship),
+          ),
+          [
+            ('$dir/ref', KnowledgeLinkOrigin.body, null),
+            ('$dir/ref', KnowledgeLinkOrigin.sourceResource, null),
+            ('$dir/ref', KnowledgeLinkOrigin.relationships, 'mentions'),
+            ('$dir/ref', KnowledgeLinkOrigin.relationships, 'mentions'),
+            ('$dir/ref', KnowledgeLinkOrigin.relationships, 'explains'),
+          ],
+        );
+      }
+    },
+  );
+
   test(
     'OKF nested YAML remains immutable and non-JSON scalars remain readable',
     () async {

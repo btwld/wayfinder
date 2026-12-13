@@ -25,11 +25,11 @@ typedef KnowledgeTooltipBuilder = Widget Function(
 ///
 /// The host owns [scene], [activeId] and what selecting and opening a node do.
 ///
-/// The canvas takes keyboard focus on a click or a Tab. The arrow keys select
-/// the nearest node in that direction from [activeId] (from the focus of a
-/// local graph when nothing is active) by calling [onSelect], so [activeId]
-/// must follow it; Enter and Space open the active node through [onOpen];
-/// `+`, `-` and `0` zoom in, zoom out and fit; Escape dismisses the hover card.
+/// The canvas takes keyboard focus on a click or Tab. Arrows navigate by
+/// direction. Page Down and Page Up cycle through all nodes in scene order.
+/// Both call [onSelect], so [activeId] must follow it. Enter and Space open
+/// the active node through [onOpen]. `+`, `-` and `0` zoom in, zoom out and
+/// fit. Escape dismisses the hover card.
 /// Give it a [GlobalKey] to reach [KnowledgeGraphCanvasState.fit] and
 /// [KnowledgeGraphCanvasState.recentre] from a toolbar. Keep the same [scene]
 /// instance across rebuilds: a new one clears the label cache.
@@ -661,6 +661,19 @@ final class KnowledgeGraphCanvasState extends State<KnowledgeGraphCanvas>
       return KeyEventResult.ignored;
     }
     final key = event.logicalKey;
+    if (key == LogicalKeyboardKey.pageDown ||
+        key == LogicalKeyboardKey.pageUp) {
+      final count = scene.nodes.length;
+      if (keys.isShiftPressed || count == 0) return KeyEventResult.ignored;
+      final forward = key == LogicalKeyboardKey.pageDown;
+      final active = scene.indexById[widget.activeId];
+      _selectWithKeyboard(
+        active == null
+            ? (forward ? 0 : count - 1)
+            : (active + (forward ? 1 : -1)) % count,
+      );
+      return KeyEventResult.handled;
+    }
     final direction = switch (key) {
       LogicalKeyboardKey.arrowLeft => const Offset(-1, 0),
       LogicalKeyboardKey.arrowRight => const Offset(1, 0),

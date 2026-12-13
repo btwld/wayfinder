@@ -448,6 +448,114 @@ void main() {
       expect(after.hasFocus, isTrue);
     });
 
+    for (final disconnected in [false, true]) {
+      testWidgets(
+        'Page keys reveal and open every node in both directions (disconnected: $disconnected)',
+        (tester) async {
+          // The connected five-node layout puts C outside all incoming arrow routes.
+          final ids = ['A', 'B', 'C', 'D', 'E', if (disconnected) 'F'];
+          final graph = KnowledgeGraph(
+            bundle: 'b',
+            nodes: [
+              for (final id in ids)
+                KnowledgeGraphNode(
+                  id: id,
+                  path: 'knowledge/$id.md',
+                  title: id,
+                  type: 'Guide',
+                ),
+            ],
+            edges: [
+              for (final pair in [
+                'AB',
+                'AC',
+                'AD',
+                'BC',
+                'BE',
+                'CD',
+                'CE',
+                'DE',
+              ])
+                KnowledgeGraphEdge(
+                  source: pair[0],
+                  target: pair[1],
+                  origin: KnowledgeLinkOrigin.body,
+                  resolution: KnowledgeLinkResolution.resolvedConcept,
+                ),
+            ],
+          );
+          final scene = knowledgeGraphScene(
+            graph,
+            const KnowledgeGraphQuery(scope: KnowledgeGraphScope.whole),
+          );
+
+          final opened = <String>[];
+          String? active;
+          await tester.pumpWidget(
+            WidgetsApp(
+              color: const Color(0xff000000),
+              builder: (context, _) => StatefulBuilder(
+                builder: (context, update) => KnowledgeGraphCanvas(
+                  scene: scene,
+                  palette: KnowledgeTypePalette.of(const []),
+                  activeId: active,
+                  attentionOf: (_) => null,
+                  onSelect: (id) => update(() => active = id),
+                  onOpen: opened.add,
+                ),
+              ),
+            ),
+          );
+          await tester.pumpAndSettle();
+          await focus(tester);
+          final state = _state(tester);
+          final bounds = tester
+              .getRect(find.byType(KnowledgeGraphCanvas))
+              .deflate(16);
+          double spacing() =>
+              (state.globalPositionOf('A')! - state.globalPositionOf('B')!)
+                  .distance;
+          final fitted = spacing();
+          for (final zoom in [false, true]) {
+            if (zoom) {
+              for (var i = 0; i < 6; i++) {
+                await tester.sendKeyEvent(LogicalKeyboardKey.equal);
+              }
+              expect(spacing(), greaterThan(fitted));
+            }
+            final distance = spacing();
+            for (final forward in [true, false]) {
+              opened.clear();
+              final order = forward ? ids : ids.reversed;
+              for (final id in order) {
+                await tester.sendKeyEvent(
+                  forward
+                      ? LogicalKeyboardKey.pageDown
+                      : LogicalKeyboardKey.pageUp,
+                );
+                await tester.pumpAndSettle();
+                expect(active, id);
+                expect(bounds.contains(state.globalPositionOf(id)!), isTrue);
+                expect(spacing(), closeTo(distance, 0.01));
+                await tester.sendKeyEvent(
+                  forward ? LogicalKeyboardKey.enter : LogicalKeyboardKey.space,
+                );
+              }
+              expect(opened, orderedEquals(order));
+              // Wrap to the far end, the starting point for the next pass.
+              await tester.sendKeyEvent(
+                forward
+                    ? LogicalKeyboardKey.pageDown
+                    : LogicalKeyboardKey.pageUp,
+              );
+              await tester.pumpAndSettle();
+              expect(active, order.first);
+            }
+          }
+        },
+      );
+    }
+
     testWidgets('an arrow selects the nearest node in its direction', (
       tester,
     ) async {
@@ -492,9 +600,20 @@ void main() {
       final selected = <String>[];
       await _pump(tester, _scene(), onSelect: selected.add);
       await focus(tester);
-      await tester.sendKeyDownEvent(LogicalKeyboardKey.controlLeft);
-      await tester.sendKeyEvent(LogicalKeyboardKey.arrowRight);
-      await tester.sendKeyUpEvent(LogicalKeyboardKey.controlLeft);
+      for (final modifier in [
+        LogicalKeyboardKey.controlLeft,
+        LogicalKeyboardKey.metaLeft,
+        LogicalKeyboardKey.altLeft,
+        LogicalKeyboardKey.shiftLeft,
+      ]) {
+        await tester.sendKeyDownEvent(modifier);
+        if (modifier != LogicalKeyboardKey.shiftLeft) {
+          await tester.sendKeyEvent(LogicalKeyboardKey.arrowRight);
+        }
+        await tester.sendKeyEvent(LogicalKeyboardKey.pageDown);
+        await tester.sendKeyEvent(LogicalKeyboardKey.pageUp);
+        await tester.sendKeyUpEvent(modifier);
+      }
       expect(selected, isEmpty);
     });
 
@@ -511,12 +630,38 @@ void main() {
           (fitted - _state(tester).globalPositionOf('focus')!).distance,
         ),
       );
+      final state = _state(tester);
+      double spacing() =>
+          (state.globalPositionOf('right')! - state.globalPositionOf('focus')!)
+              .distance;
+      final zoomed = spacing();
+      await tester.sendKeyEvent(LogicalKeyboardKey.minus);
+      expect(spacing(), lessThan(zoomed));
+      await tester.sendKeyEvent(LogicalKeyboardKey.equal);
       await tester.sendKeyEvent(LogicalKeyboardKey.digit0);
       await tester.pumpAndSettle();
       expect(
         _state(tester).globalPositionOf('right')!.dx,
         closeTo(fitted.dx, 1),
       );
+    });
+
+    testWidgets('Escape dismisses a card and otherwise passes through', (
+      tester,
+    ) async {
+      await _pump(tester, _scene());
+      await focus(tester);
+      final mouse = await tester.createGesture(kind: PointerDeviceKind.mouse);
+      addTearDown(mouse.removePointer);
+      await mouse.addPointer(location: Offset.zero);
+      await mouse.moveTo(_state(tester).globalPositionOf('right')!);
+      await tester.pumpAndSettle();
+      final card = find.byKey(const Key('graph-hover-card'));
+      expect(card, findsOneWidget);
+      expect(await tester.sendKeyEvent(LogicalKeyboardKey.escape), isTrue);
+      await tester.pumpAndSettle();
+      expect(card, findsNothing);
+      expect(await tester.sendKeyEvent(LogicalKeyboardKey.escape), isFalse);
     });
 
     testWidgets('unrelated keys are not handled', (tester) async {

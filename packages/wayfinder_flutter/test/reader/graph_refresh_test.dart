@@ -41,7 +41,7 @@ void main() {
       if (outcome == 'failure') {
         capture.completeError(StateError('offline'));
       } else {
-        capture.complete(readerFixture());
+        capture.complete(readerFixture(secondId: 'third'));
       }
       await tester.pumpAndSettle();
       expect(controller.refreshing, isFalse);
@@ -51,7 +51,12 @@ void main() {
         expect(controller.scene, isNull);
       } else {
         expect(find.byType(KnowledgeGraphCanvas), findsOneWidget);
-        expect(controller.scene!.nodes.length, 2);
+        final scene = controller.scene!;
+        final target = outcome == 'success' ? 'third' : 'second';
+        expect(scene.nodes.map((node) => node.id), ['first', target]);
+        final edge = scene.links.single;
+        expect(scene.nodes[edge.source].id, 'first');
+        expect(scene.nodes[edge.target].id, target);
       }
       if (outcome == 'failure') {
         expect(controller.snapshot, same(previous));

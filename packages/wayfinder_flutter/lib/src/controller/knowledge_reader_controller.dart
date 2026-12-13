@@ -37,6 +37,9 @@ final class KnowledgeReaderController extends ChangeNotifier {
   KnowledgeConcept? concept;
   KnowledgeSourceBytes? source;
   KnowledgeGraphScene? scene;
+  // The reader has one fixed whole-bundle query. Drop this result whenever
+  // the bundle or lease changes, even if the new revision is identical.
+  KnowledgeGraphScene? _completedScene;
   String? _selectedGraphNodeId;
   String? get selectedGraphNodeId => _selectedGraphNodeId;
   Object? error;
@@ -45,6 +48,7 @@ final class KnowledgeReaderController extends ChangeNotifier {
   bool _closed = false;
   int _refreshGeneration = 0;
   int _selectionGeneration = 0;
+  int _fileGeneration = 0;
   final _pending = <Future<void>>{};
   Future<void>? _closing;
   final _retired = <Future<void>>{};
@@ -55,7 +59,9 @@ final class KnowledgeReaderController extends ChangeNotifier {
 
   Future<void> _track(Future<void> Function() operation) {
     if (_closed) return Future.value();
-    final task = Future<void>.sync(operation);
+    // A synchronous listener can close us on the first notification.
+    final done = Completer<void>();
+    final task = done.future;
     _pending.add(task);
     unawaited(
       task.then(
@@ -65,12 +71,13 @@ final class KnowledgeReaderController extends ChangeNotifier {
         },
       ),
     );
+    done.complete(Future<void>.sync(operation));
     return task;
   }
 
   Future<void> refresh() => _track(() async {
     final generation = ++_refreshGeneration;
-    ++_selectionGeneration;
+    final selection = ++_selectionGeneration;
     refreshing = true;
     loading = false;
     error = null;
@@ -81,6 +88,9 @@ final class KnowledgeReaderController extends ChangeNotifier {
         await _retire(next);
         return;
       }
+      // Keep only the address of a newer selection. Even an unchanged
+      // revision gets a distinct lease with its own inventory and read guard.
+      final address = _fileGeneration > selection ? selectedFile?.handle : null;
       final previous = _snapshot;
       _snapshot = next;
       if (previous != null) _retire(previous);
@@ -93,6 +103,20 @@ final class KnowledgeReaderController extends ChangeNotifier {
           next.bundles.where((b) => b.summary == preferred).firstOrNull?.id;
       _clearSelection();
       refreshing = false;
+      error = null;
+      if (address != null) {
+        final file = next.files
+            .where(
+              (entry) =>
+                  entry.handle.bundle == address.bundle &&
+                  entry.handle.path == address.path,
+            )
+            .firstOrNull;
+        if (file != null) {
+          await openFile(file);
+          return;
+        }
+      }
       notifyListeners();
     } catch (failure) {
       if (_closed || generation != _refreshGeneration) return;
@@ -121,6 +145,7 @@ final class KnowledgeReaderController extends ChangeNotifier {
     final snapshot = _snapshot;
     if (snapshot == null) return;
     final generation = ++_selectionGeneration;
+    _fileGeneration = generation;
     selectedFile = file;
     concept = null;
     source = null;
@@ -170,11 +195,15 @@ final class KnowledgeReaderController extends ChangeNotifier {
     notifyListeners();
     try {
       final graph = await selected.graph();
-      final next = await layOutKnowledgeGraph(
-        graph,
-        const KnowledgeGraphQuery(scope: KnowledgeGraphScope.whole),
-      );
       if (!_current(generation, snapshot)) return;
+      final next =
+          _completedScene ??
+          await layOutKnowledgeGraph(
+            graph,
+            const KnowledgeGraphQuery(scope: KnowledgeGraphScope.whole),
+          );
+      if (!_current(generation, snapshot)) return;
+      _completedScene = next;
       scene = next;
       _selectedGraphNodeId =
           next.nodes.any((node) => node.isConcept && node.id == concept?.id)
@@ -220,6 +249,7 @@ final class KnowledgeReaderController extends ChangeNotifier {
   }
 
   void _clearSelection() {
+    _completedScene = null;
     selectedFile = null;
     concept = null;
     source = null;
@@ -275,6 +305,8 @@ final class KnowledgeReaderController extends ChangeNotifier {
     ++_selectionGeneration;
     final snapshot = _snapshot;
     _snapshot = null;
+    _bundleId = null;
+    refreshing = false;
     _clearSelection();
     unawaited(
       _drain(snapshot).then(done.complete, onError: done.completeError),
