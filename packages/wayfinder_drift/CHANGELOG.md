@@ -1,5 +1,7 @@
 # 0.1.0-beta.1
 
+- Open Windows saved indexes with extended paths, including the staging
+  database and its rollback journal. The on-disk format is unchanged.
 - Snapshot mutable batches before asynchronous work so caller changes
   cannot pair the wrong metadata, IDs, vectors or removals. No schema change.
 - Add `SqliteGenerationFormat` for immutable saved indexes and exact filtered
