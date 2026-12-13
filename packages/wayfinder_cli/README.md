@@ -333,14 +333,18 @@ removes a skill it did not install. `setup` adds project-wide `wayfinder mcp` to
 project's `.mcp.json` and preserves other servers; `--bundle=<path>` instead
 binds it to one bundle. To replace an existing single-bundle entry, run
 `wayfinder setup --force`, unset `WAYFINDER_KNOWLEDGE_DIR`, and restart the host.
-`setup --hooks` also runs `wayfinder index <bundle> --detach` after git pulls,
-checkouts and rebases that
-change the bundle (`--bundle` or `knowledge` by default; `.githooks/`, enabled
-with `core.hooksPath`). The git hooks
-skip file checkouts and new clones or worktrees. There are no agent Stop hooks:
-search reports a stale index, and the MCP `index` tool refreshes it. Rerunning
-`setup --hooks` removes the Stop hooks earlier releases added to
-`.claude/settings.json` and `.codex/hooks.json` and keeps every other hook.
+Run `setup --hooks` at the Git root. It refreshes the selected bundle after
+pulls, branch switches, rebases and amendments affecting it. File checkouts
+and new worktrees do not trigger indexing. With project-wide MCP the hooks
+target `knowledge`. For other layouts, index explicitly or pass
+`--bundle=<path>` to restrict **both** hooks and MCP to that one bundle.
+Nested setup leaves the parent hooks path unchanged.
+
+Setup checks the requested files and existing hooks before writing.
+`--force` authorizes replacing only the Wayfinder entry in `.mcp.json`.
+Move customized hook scripts aside deliberately or integrate them manually.
+Setup removes only recognized historical Stop commands, preserves unrelated
+groups, and reports files that it could not safely restore after a failure.
 
 `setup --session-hooks` separately installs context-only `SessionStart` hooks
 for Claude, Codex, and Gemini, plus a managed `AGENTS.md` pointer for Grok, whose

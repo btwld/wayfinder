@@ -119,14 +119,24 @@ Host contracts: [Claude](https://code.claude.com/docs/en/hooks#sessionstart),
 [Gemini](https://geminicli.com/docs/hooks/reference/#sessionstart). Grok's local
 user guide documents its passive hook output and startup `AGENTS.md` loading.
 
-`wayfinder setup --hooks` refreshes the search index after git pulls, checkouts
-and rebases that change the bundle. Each git hook runs
+Run `wayfinder setup --hooks` at the Git root to refresh the search index
+after pulls, branch changes, rebases and amendments that change the bundle.
+A nested setup leaves the parent repository's hooks path alone. For a custom
+layout with project-wide MCP, run `wayfinder setup` and index each bundle
+explicitly. Use `setup --hooks --bundle=manual` only to select `manual` for
+both Git hooks and MCP. Setup refuses unknown or edited hook scripts.
+`--force` applies only to the Wayfinder MCP entry. By default, each Git hook runs
 `wayfinder index knowledge --detach`, which returns at once and re-embeds only
 changed passages in the background. One background index runs per machine, for
-at most 30 minutes. Each clone enables the git hooks with
-`git config core.hooksPath .githooks`. Otherwise, search reports a stale index,
-and `wayfinder index knowledge` or the MCP `index` tool refreshes it;
-`wayfinder index knowledge --force` rebuilds an index from scratch.
+at most 30 minutes.
+
+In each clone, run `wayfinder setup --hooks` at the Git root once Git is
+available. Keep the same `--bundle` option if you specified one. If the clone
+already uses Git hooks, keep its hooks path and call the corresponding
+`.githooks/` scripts from the existing hooks. Without automatic refresh,
+search reports a stale index. Use `wayfinder index knowledge` or the MCP
+`index` tool to refresh it. Use `wayfinder index knowledge --force` to
+rebuild the index from scratch.
 Both setup flags may be combined: `wayfinder setup --session-hooks --hooks`.
 
 ## Install the Claude Code plugin
