@@ -4,7 +4,8 @@
   Repair only the affected copy and read nested Git skill paths from the
   repository root. No Profile or lock migration is required.
 - On failed adoption, retain independent edits, the OKF lock and backups
-  needed for recovery. Respect later ignore negations.
+  needed for recovery. Respect later ignore negations. Generated instructions
+  now target the selected bundle and describe search during a refresh.
 - Fix a Windows race in Profile snapshot caching: two concurrent resolutions
   writing the same snapshot could fail with access-denied or sharing-violation
   errors when one renamed over a file the other held open. A snapshot's name

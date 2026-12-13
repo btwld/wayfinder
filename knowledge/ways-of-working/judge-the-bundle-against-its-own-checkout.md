@@ -24,8 +24,13 @@ judged together in one pull request.
 
 The exit code is Wayfinder's: 0 for `PASS`, 1 for `FAIL`, and 2 for
 `INCOMPLETE` or a run that could not start. Every rule is data in a Profile
-package. With `--fix`, the gate copies the generated `index.md` files back
-into `knowledge/` and writes nothing else.
+package.
+
+## Regenerate the knowledge indexes
+
+Before a pull request, run `python3 tool/ci/verify-knowledge.py --fix`.
+It copies the generated `index.md` files back into `knowledge/` and writes
+nothing else.
 
 ## The lock and the installed skills are not committed
 

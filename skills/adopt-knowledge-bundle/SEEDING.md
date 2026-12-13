@@ -2,7 +2,14 @@
 
 The generic parts of an adoption seed. The selected Profile's skill supplies
 the rest: its own root-file templates and any agent-instruction lines.
-Replace placeholders with project facts.
+Replace placeholders with project facts. For a different bundle, substitute
+its project-relative path for `knowledge` in the binding, ignore rule and
+agent instructions. For project-wide MCP with a custom path, replace the final
+setup paragraph with `Run wayfinder setup once per clone, then run wayfinder
+index <bundle> after edits.` Use `setup --bundle=<bundle> --hooks` only for
+single-bundle MCP at the Git root. In shell commands, pass the path as one
+argument. For example, use `wayfinder index 'Team Notes'` for a space in the
+name and `wayfinder index ./-notes` for a leading dash.
 
 The fenced blocks mirror `KnowledgeSeeds` in `package:wayfinder/adoption.dart`;
 a parity test keeps their bytes equal. Adoption fills project facts, the
@@ -81,16 +88,6 @@ knowledge/.okf.lock
 Add both blocks to `AGENTS.md` under `## Agent skills`. Append the lines the
 Profile's adoption guidance gives to the end of `### Knowledge bundle`.
 
-
-**Correct the legacy freshness sentence when placing these instructions.** The
-literal below mirrors the current code generator for parity testing; its “never
-answers from a stale index” claim is outdated. Replace that sentence with:
-“Search can return the previous snapshot during refresh with notices; verify
-changed sources before relying on them. Without a refresh, a stale-index error
-requires indexing and searching again.” Follow
-[use-wayfinder](../use-wayfinder/SKILL.md#operations-and-boundaries).
-The code-backed generator needs a separate change to emit that wording directly.
-
 ```markdown
 ### Knowledge bundle
 
@@ -108,12 +105,11 @@ skill of each Profile in the bundle's chain.
 Search the bundle before answering questions about the project's decisions,
 requirements, conventions, ownership or prior analysis. Use the `wayfinder` MCP
 server's `search` tool, or `wayfinder search knowledge "<question>"` when MCP is
-unavailable. Search never answers from a stale index: if it reports one, run
-`index` and search again. Verify cited passages before relying on them, and run
-`validate` before claiming the bundle conforms. The `use-wayfinder` skill has
-the details.
+unavailable. During a refresh, search can return the previous index with
+notices. Verify changed sources and cited passages before relying on them.
+On a stale-index error, run `index` and search again. Run `validate` before
+claiming the bundle conforms. See the `use-wayfinder` skill for details.
 
-Run `wayfinder setup --hooks` once per clone: it registers the MCP server in
-`.mcp.json` and refreshes the index after pulls, checkouts and rebases that
-change the bundle.
+Run `wayfinder setup --hooks` at the Git root once per clone to register
+the MCP server and refresh the index when Git updates the bundle.
 ```

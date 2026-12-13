@@ -7,6 +7,13 @@ the names of their time. The 2026.2 and 2026.1 entries cite sections of that
 release's prose text, which [`versions/`](versions/) keeps. The 2026.3 prose
 text is gone, so its entries name sections by subject.
 
+## 2026.3 guidance clarification (2026-12-12)
+
+Migration and retirement guidance now accounts for a child Profile that
+requires one living decision. This resolves conflicting instructions for
+Wayfinder's own bundle (#195). Rules, defaults and validation are unchanged.
+Existing bundles require no migration.
+
 ## 2026.3 diagnostic clarification (2026-11-04)
 
 Align `frontmatter-fields-declared`'s message with its existing whole-chain

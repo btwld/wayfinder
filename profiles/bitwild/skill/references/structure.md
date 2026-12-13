@@ -116,6 +116,11 @@ migration.
 
 ## Retirement
 
+First check the selected chain. A child Profile can require a single living
+decision and forbid deprecation and supersession. In that case keep the
+decision's identity, update it in place and retain the rejected rationale
+as the child directs. Otherwise follow these Bitwild defaults.
+
 - Retire a stable concept by setting `status: deprecated`, not by deleting
   it.
 - A deprecated concept with a successor carries a `superseded-by`

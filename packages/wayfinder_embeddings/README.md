@@ -544,6 +544,13 @@ cache is copied from there and remains in that cache. From this package, add
 require an already staged or cached model. Native build hooks may still need
 their own runtime cache; `--offline` controls model acquisition only.
 
+To compare a cold download with verified offline reuse, run
+`dart run tool/benchmark_model_preparation.dart OUTPUT_JSON` from this
+package. Supply a new output path. The benchmark downloads the pinned model
+into a temporary cache, verifies and stages it, then repeats preparation
+offline. The JSON records both durations in milliseconds and the model
+payload size in bytes. The temporary cache is removed after the run.
+
 Hook settings live once in the workspace `pubspec.yaml`. When consuming this
 package from another app or workspace, configure its root pubspec explicitly:
 
