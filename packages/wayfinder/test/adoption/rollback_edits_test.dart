@@ -413,7 +413,7 @@ echo 'editor/' >> .gitignore
     () async {
       final initial = await adoption.plan(request);
       await directory(claude).create(recursive: true);
-      final marker = '$claude/${ProfileSkills.marker}';
+      const marker = '$claude/${ProfileSkills.marker}';
       await file(marker).writeAsString(
         initial.files.singleWhere((f) => f.path == marker).content!,
       );

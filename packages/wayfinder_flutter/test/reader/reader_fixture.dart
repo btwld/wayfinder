@@ -53,7 +53,7 @@ KnowledgeCapture readerFixture({
       graph: KnowledgeGraph(
         bundle: 'docs',
         nodes: [
-          KnowledgeGraphNode(
+          const KnowledgeGraphNode(
             id: 'first',
             path: 'knowledge/first.md',
             title: 'first',

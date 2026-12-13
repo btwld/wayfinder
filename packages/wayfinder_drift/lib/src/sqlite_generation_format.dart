@@ -114,7 +114,7 @@ final class SqliteGenerationFormat implements GenerationFormat {
         database,
         text,
         int.parse(match[1]!),
-        record['bounded'] == 1,
+        bounded: record['bounded'] == 1,
       );
     } catch (_) {
       database.close();
@@ -171,9 +171,9 @@ final class _SqliteGenerationReader implements GenerationReader {
   _SqliteGenerationReader(
     this._database,
     this._record,
-    this.dimension,
-    this._bounded,
-  );
+    this.dimension, {
+    required bool bounded,
+  }) : _bounded = bounded;
 
   static const _nativeLimit = 4096;
   static const _filter = 'rowid IN (SELECT value FROM json_each(?))';

@@ -6,6 +6,8 @@ import 'dart:typed_data';
 import 'package:meta/meta.dart';
 import 'package:wayfinder_embeddings/storage_driver.dart';
 import 'package:wayfinder_embeddings/wayfinder_embeddings.dart';
+// ObjectBox generates its model at the package root.
+// ignore: bitwild_lints/avoid_barrel_imports_in_src
 import 'package:wayfinder_objectbox/objectbox.g.dart';
 
 import 'embedding_entities.dart';

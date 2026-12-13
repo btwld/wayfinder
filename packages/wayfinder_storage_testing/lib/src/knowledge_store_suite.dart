@@ -596,7 +596,8 @@ void runLifecycleSuite(GenerationFormatHarness harness) {
         ),
       );
       final project = await knowledge.search([bundle], 'password recovery');
-      final context = (project.toJson()['context'] as List).cast<Map>();
+      final context = (project.toJson()['context'] as List)
+          .cast<Map<String, Object?>>();
       final typed = context.singleWhere(
         (hit) => hit['reason'] == 'relationship',
       );

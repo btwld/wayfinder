@@ -404,7 +404,7 @@ KnowledgeGraphScene knowledgeGraphScene(
         return bySource != 0 ? bySource : a.target.compareTo(b.target);
       });
   final focusIndex = focus == null ? null : index[focus];
-  final positions = _layOut(ordered, links, focusIndex, local);
+  final positions = _layOut(ordered, links, focusIndex, local: local);
   return KnowledgeGraphScene(
     query: query,
     nodes: List.unmodifiable(ordered),
@@ -473,9 +473,9 @@ const _linkLength = 70.0;
 Float64List _layOut(
   List<KnowledgeGraphSceneNode> nodes,
   List<KnowledgeGraphSceneLink> links,
-  int? focus,
-  bool local,
-) {
+  int? focus, {
+  required bool local,
+}) {
   final n = nodes.length;
   final positions = Float64List(n * 2);
   if (n <= 1) return positions;
