@@ -226,8 +226,16 @@ jobs:
         with:
           persist-credentials: false
       - uses: actions/setup-python@v6
+        if: runner.os != 'macOS'
         with:
           python-version: "3.13"
+      # setup-python's macOS build omits SQLite extension loading. Homebrew
+      # enables it and supplies the unversioned python command in libexec.
+      - name: Select Homebrew Python for sqlite-vec
+        if: runner.os == 'macOS'
+        run: |
+          brew list --versions python@3.13 || brew install python@3.13
+          echo "$(brew --prefix python@3.13)/libexec/bin" >> "$GITHUB_PATH"
       # The relocated CLI verifier loads sqlite-vec through Python.
       - name: Check SQLite extension support
         run: python -c "import sqlite3; sqlite3.connect(':memory:').enable_load_extension(True)"
