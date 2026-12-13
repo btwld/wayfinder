@@ -112,9 +112,8 @@ enum SubjectKind {
 }
 
 final class Subject {
-  const Subject(this.kind, this.facts, this.locations);
+  const Subject(this.facts, this.locations);
 
-  final SubjectKind kind;
   final Map<String, Object?> facts;
   final Map<String, String> locations;
 }
@@ -148,26 +147,25 @@ final class BundleFacts {
     }
   }();
 
+  late final Links? _conceptLinks = profile.needsLinks ? links : null;
+
   late final Map<SubjectKind, List<Subject>> _subjects = {
     SubjectKind.frontmatter: [
       for (final MapEntry(key: path, value: document)
           in loaded.documents.entries)
-        Subject(
-          SubjectKind.frontmatter,
-          _json(document.frontmatter) as Map<String, Object?>,
-          {'self': path},
-        ),
+        Subject(_json(document.frontmatter) as Map<String, Object?>, {
+          'self': path,
+        }),
     ],
     SubjectKind.concept: [
       for (final MapEntry(key: path, value: document)
           in loaded.documents.entries)
-        Subject(SubjectKind.concept, _concept(path, document), {'self': path}),
+        Subject(_concept(path, document), {'self': path}),
     ],
     SubjectKind.actor: _actors(loaded),
     SubjectKind.directory: [
       for (final directory in inventory.nonRootDirectories)
         Subject(
-          SubjectKind.directory,
           {
             'path': directory,
             'has_index': loaded.indexes.containsKey('$directory/index.md'),
@@ -178,7 +176,6 @@ final class BundleFacts {
     SubjectKind.file: [
       for (final path in loaded.paths)
         Subject(
-          SubjectKind.file,
           {
             'path': path,
             'name': p.posix.basename(path),
@@ -188,7 +185,7 @@ final class BundleFacts {
         ),
     ],
     SubjectKind.root: [
-      Subject(SubjectKind.root, _root(loaded), {'self': 'index.md'}),
+      Subject(_root(loaded), {'self': 'index.md'}),
     ],
     SubjectKind.log: [?_log(loaded)],
   };
@@ -218,7 +215,7 @@ final class BundleFacts {
         for (final heading in body.headings())
           {'value': heading, 'normalized': heading.trim().toLowerCase()},
       ],
-      if (links case final LinkFacts links) ...{
+      if (_conceptLinks case final LinkFacts links) ...{
         'edges': links.edges[path] ?? const [],
         'relationships': links.nonListRelationships.containsKey(path)
             ? links.nonListRelationships[path]
@@ -445,7 +442,6 @@ Subject? _log(OkfBundleLoadResult loaded) {
     return null;
   }
   return Subject(
-    SubjectKind.log,
     {
       'entries': [
         for (final entry in parsed.entries)
@@ -465,7 +461,7 @@ List<Subject> _actors(OkfBundleLoadResult loaded) {
   }
   return [
     for (final MapEntry(key: id, value: path) in firstUse.entries)
-      Subject(SubjectKind.actor, {'id': id, 'first_use': path}, {'self': path}),
+      Subject({'id': id, 'first_use': path}, {'self': path}),
   ];
 }
 

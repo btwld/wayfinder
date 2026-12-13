@@ -2748,42 +2748,6 @@ Future<ProfileResolutionResult> applyCandidateResolution(
   onLockWritten: onLockWritten,
 );
 
-/// The commit at the default branch (`HEAD`) of the Profile source [git],
-/// as resolving it from [projectRoot] reaches it. Clones the source into the
-/// cache when it is missing and refreshes it otherwise, as [allowFetch]
-/// allows, unless [offline], which reads a cached mirror as it is and
-/// throws [ProfileFetchRequiredException] without one. A same-repository local
-/// source instead reads its worktree's committed HEAD without fetching or
-/// mutating it; unavailable objects may use an existing mirror.
-Future<({String commit, List<ProfileFetch> fetches})> resolveDefaultBranch(
-  WayfinderProfileResolver resolver, {
-  required String projectRoot,
-  required String git,
-  bool offline = false,
-  ProfileFetchPolicy? allowFetch,
-  WayfinderCancellation? cancel,
-}) async {
-  final session = _Session(
-    projectRoot: projectRoot,
-    upgrade: false,
-    previous: null,
-    cancel: cancel,
-    offline: offline,
-    allowFetch: allowFetch,
-  );
-  final source = WayfinderProfileSource(git: git, ref: 'HEAD', path: '.');
-  final commit = await resolver._withSource(
-    source,
-    session,
-    (_, commit, _) async => commit,
-    defaultBranch: true,
-  );
-  return (
-    commit: commit,
-    fetches: List<ProfileFetch>.unmodifiable(session.fetches),
-  );
-}
-
 /// A Profile source as [resolveSourcePackage] resolved it: the package at
 /// [path] of [git] at [ref], read at [commit], declaring [id].
 final class SourcePackage {

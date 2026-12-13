@@ -1,7 +1,6 @@
 import 'dart:convert';
 import 'dart:io';
 
-import 'package:path/path.dart' as p;
 import 'package:test/test.dart';
 import 'package:wayfinder/wayfinder.dart';
 
@@ -9,40 +8,7 @@ import 'support.dart';
 
 void main() {
   test('directory facts are neutral for an independent Profile', () async {
-    final project = await copyFixture('configured-project');
-    addTearDown(() => project.delete(recursive: true));
-    final bundle = p.join(project.path, 'knowledge');
-    final template = await File(p.join(bundle, 'sample.md')).readAsString();
-    Future<void> write(String path, String content) async {
-      final file = File(p.joinAll([bundle, ...p.posix.split(path)]));
-      await file.parent.create(recursive: true);
-      await file.writeAsString(content);
-    }
-
-    // The shipped structure fixture has an ordinary same-stem pair and
-    // references/vendor/; Bitwild's example also carries references/ mirrors.
-    // Exercise those existing directory forms under a Profile with no Bitwild
-    // policy, including root names, nested names and near-prefix controls.
-    for (final stem in [
-      'billing',
-      'interactions',
-      'interactions/dailies',
-      'references',
-      'references/vendor',
-      'references.vendor',
-      'references-extra',
-      'department/references',
-    ]) {
-      await write('$stem.md', template);
-      await write('$stem/note.md', template);
-    }
-    await write('asset.md', template);
-    await write(
-      'asset/original.bin',
-      'An asset also makes a directory visible.',
-    );
-    await write('empty.md', template);
-    await Directory(p.join(bundle, 'empty')).create();
+    final bundle = (await siblingDirectoryFixture()).bundle;
 
     final neutral = ProfilePackage.parse(
       packageJson(

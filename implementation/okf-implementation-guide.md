@@ -766,8 +766,10 @@ particular names expresses that policy in its rule schema over `path` and
 
 Path-target checks use the loaded inventory for every in-bundle file or
 implied directory, including in-memory candidates; they never recover a removed
-candidate file from disk. Disk lookup applies only to relative targets outside
-the bundle. Embedded hosts may replace only that external lookup through
+candidate file from disk. For a filesystem root, normalize the decoded
+target against that root before dispatch. A relative path that leaves and
+reenters the bundle still uses the inventory. Only paths that remain
+outside the bundle can reach disk lookup. Embedded hosts may replace only that external lookup through
 `ProfileValidator.outsideBundleExists` (or `resolvePathTarget`'s matching
 argument), supplying observations coherent with their loaded input. Callback
 errors propagate so an unavailable observation cannot silently pass; omitted
@@ -937,8 +939,10 @@ Entries below are newest-first decision history. Earlier format numbers and
 additional formats this engine reads. The current contract in §5.4 reads
 format 3 only; historical entries are not compatibility promises for format 2.
 
-**Reviewed skill changes, 2026-12-12.**
-For §4.7,
+**Candidate paths and reviewed skill changes, 2026-12-12.**
+A path like `../knowledge/cited.md` could bypass the loaded inventory in a
+candidate edit (§5.6). It now sees additions and deletions in the candidate.
+Hosts no longer receive an external lookup for such paths. For §4.7,
 nested Git sources use paths from the committed tree root. Apply checks
 the reviewed skill targets because another writer can change a directory
 between planning and installation. Replan after a refusal. These corrections

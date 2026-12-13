@@ -21,9 +21,17 @@ void main() {
   late List<List<String>> calls;
   late WayfinderProfileResolver resolver;
 
+  late Map<String, List<int>> sourceFiles;
+  setUpAll(() async {
+    sourceFiles = await bitwildSourceFiles();
+  });
+
   setUp(() async {
     temp = await Directory.systemTemp.createTemp('wayfinder-plan-');
-    (:source, :project, :data) = await bitwildProject(temp);
+    (:source, :project, :data) = await bitwildProject(
+      temp,
+      sourceFiles: sourceFiles,
+    );
     calls = [];
     resolver = WayfinderProfileResolver(
       dataDirectory: data,
