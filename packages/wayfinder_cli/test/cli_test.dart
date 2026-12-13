@@ -414,8 +414,8 @@ void main() {
         },
       );
       await cli.run(['validate', 'knowledge', '--output=sarif']);
-      expect(output.single, contains(bundle.path));
-      expect(output.single, contains('untyped.md'));
+      final document = Uri.file(p.join(bundle.path, 'untyped.md'));
+      expect(output.single, contains(document.toString()));
     },
   );
 

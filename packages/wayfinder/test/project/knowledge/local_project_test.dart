@@ -1,6 +1,7 @@
 import 'dart:async';
 import 'dart:io';
 
+import 'package:path/path.dart' as paths;
 import 'package:test/test.dart';
 import 'package:wayfinder/knowledge.dart';
 import 'package:wayfinder/project.dart' show LocalKnowledgeProject;
@@ -385,7 +386,8 @@ void main() {
       project.refresh,
       fseGetType: (path, followLinks) => _typeIn(zone, path, followLinks),
       stat: (path) async {
-        if (path == target.path && !deleted) {
+        // The loader joins a native root to a slash-separated project path.
+        if (paths.equals(path, target.path) && !deleted) {
           deleted = true;
           await target.delete();
         }
@@ -415,7 +417,7 @@ void main() {
           project.refresh,
           fseGetType: (path, followLinks) => _typeIn(zone, path, followLinks),
           stat: (path) async {
-            if (path == target.path) {
+            if (paths.equals(path, target.path)) {
               stats++;
               if (stats.isOdd) {
                 final before = await zone.run(() => FileStat.stat(path));
@@ -452,13 +454,14 @@ void main() {
         fseGetType: (path, followLinks) => _typeIn(zone, path, followLinks),
         stat: (path) async {
           final before = await zone.run(() => FileStat.stat(path));
-          if (path == target.path && !grown) {
+          if (paths.equals(path, target.path) && !grown) {
             grown = true;
             await target.writeAsString('grown beyond limit');
           }
           return before;
         },
       );
+      expect(grown, isTrue);
       final fresh = await LocalKnowledgeProject.open(
         root: root,
         id: 'p',
@@ -494,10 +497,12 @@ void main() {
             project.refresh,
             fseGetType: (path, followLinks) => _typeIn(zone, path, followLinks),
             stat: (path) async {
-              if (path == target.path && !swapped) {
+              if (paths.equals(path, target.path) && !swapped) {
                 swapped = true;
                 await target.delete();
-                await Link(target.path).create('../outside');
+                await Link(
+                  target.path,
+                ).create(paths.join(root.path, 'outside'));
               }
               return zone.run(() => FileStat.stat(path));
             },

@@ -181,7 +181,12 @@ relationships:
   test(
     'unsupported filesystem addresses return typed file-specific refusals',
     () async {
-      await write('knowledge/notes:old.txt', 'raw');
+      // A colon names an alternate stream on Windows, invisible to directory
+      // listings. DEL is an ordinary filename character but not a valid address.
+      final path = Platform.isWindows
+          ? 'knowledge/notes\x7fold.txt'
+          : 'knowledge/notes:old.txt';
+      await write(path, 'raw');
       final p = await LocalKnowledgeProject.open(root: root, id: 'p');
       await expectLater(
         p.refresh(),
@@ -192,7 +197,7 @@ relationships:
                 'code',
                 KnowledgeFailureCode.invalidContent,
               )
-              .having((e) => e.path, 'path', 'knowledge/notes:old.txt'),
+              .having((e) => e.path, 'path', path),
         ),
       );
       await p.close();

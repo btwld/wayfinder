@@ -165,7 +165,7 @@ void main() {
   });
 
   test(
-    'prune skips busy entries and keeps inspection errors private',
+    'prune skips busy entries and keeps inspection errors and source paths private',
     () async {
       expect(await cli.run(['get', project.path]), 0);
       await source.delete(recursive: true);
@@ -180,9 +180,10 @@ void main() {
         output.clear();
         expect(await cli.run(['prune', '--dry-run', '--output=json']), 2);
         expect(errors, isEmpty);
-        expect(output.single, isNot(contains('private origin')));
-        expect(output.single, isNot(contains(source.path)));
         final result = jsonDecode(output.single) as Map;
+        // Inspect decoded text so escaped Windows separators cannot hide a path.
+        expect(result.toString(), isNot(contains('private origin')));
+        expect(result.toString(), isNot(contains(source.path)));
         expect(result['errors'], [broken]);
         expect(result['removed'], isEmpty);
         return result;

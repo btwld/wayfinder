@@ -35,6 +35,23 @@ Future<String> fixtureGit(String directory, List<String> arguments) async {
   return result.stdout.toString().trim();
 }
 
+/// Make one loose object unavailable to Git in a disposable fixture.
+/// Windows refuses to delete read-only objects. Moving the directory entry
+/// leaves the bytes and attributes of any hard-linked source object alone.
+Future<void> hideFixtureGitObject(
+  Directory temp,
+  String gitDirectory,
+  String hash,
+) async {
+  final object = File(
+    p.join(gitDirectory, 'objects', hash.substring(0, 2), hash.substring(2)),
+  );
+  if (!p.isWithin(temp.path, object.path)) {
+    throw StateError('Expected a Git object inside the fixture');
+  }
+  await object.rename(p.join(temp.path, hash));
+}
+
 /// Snapshot one initialized source per suite. Restore the bytes in fresh
 /// directories so tests can independently edit their refs, config and index.
 Future<Map<String, List<int>>> bitwildSourceFiles() async {
