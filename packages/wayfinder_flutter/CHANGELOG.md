@@ -1,5 +1,10 @@
 # 0.2.0 (unreleased)
 
+- The reader now imports Material widgets from `material_ui` for Flutter 3.50.
+  Christiano Higuto proposed this change in
+  [#200](https://github.com/btwld/wayfinder/pull/200). It landed in
+  [#208](https://github.com/btwld/wayfinder/pull/208).
+
 - Give `KnowledgeGraphCanvas` a visible focus ring on keyboard navigation.
   Arrows select by direction and Page Down and Page Up cycle through every
   node. Enter and Space open the active node. `+`, `-` and `0` zoom and fit.
