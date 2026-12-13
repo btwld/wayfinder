@@ -2,6 +2,7 @@ import 'dart:io';
 
 import 'package:path/path.dart' as p;
 import 'package:test/test.dart';
+import 'package:wayfinder/project.dart' show WayfinderProfileResolver;
 import 'package:wayfinder_cli/src/agent_setup.dart';
 import 'package:wayfinder_cli/src/cli.dart';
 import 'package:wayfinder_cli/src/update.dart';
@@ -117,6 +118,41 @@ void main() {
       environment: const {'WAYFINDER_SKILLS': 'none'},
     );
 
+    test(
+      'check rejects every explicit version without fetching or installing',
+      () async {
+        for (final version in [
+          '0.0.0',
+          wayfinderVersion,
+          '12345678.0.0',
+          '99.0.0',
+        ]) {
+          await expectLater(
+            updater([
+              release('wayfinder-v99.0.0'),
+            ]).run(check: true, version: version),
+            throwsA(
+              predicate(
+                (e) =>
+                    '$e'.contains('--check cannot be combined with --version'),
+              ),
+            ),
+          );
+        }
+        expect(output, isEmpty);
+        expect(fetches, 0);
+        expect(downloads, isEmpty);
+        expect(installs, isEmpty);
+      },
+    );
+
+    test('still installs an explicit release without discovery', () async {
+      await updater([]).run(version: '0.0.2');
+      expect(fetches, 0);
+      expect(installs.single['WAYFINDER_VERSION'], '0.0.2');
+      expect(downloads.single.path, contains('wayfinder-v0.0.2'));
+    });
+
     test('reports a newer release without installing it', () async {
       await updater([release('wayfinder-v99.0.0')]).run(check: true);
       expect(output.single, contains('99.0.0 is available'));
@@ -201,6 +237,9 @@ void main() {
           out: output.add,
           err: errors.add,
           knowledge: () => throw StateError('Must not open retrieval.'),
+          profileResolver: () => WayfinderProfileResolver(
+            dataDirectory: Directory(p.join(root.path, 'data')),
+          ),
           releases: () => checker(releases ?? [release('wayfinder-v99.0.0')]),
           updater: (out) => Updater(
             out: out,
@@ -239,6 +278,63 @@ void main() {
         releases: [release('wayfinder-v$wayfinderVersion')],
       ).run(['validate', '../../examples/bitwild/knowledge']);
       expect(errors, isEmpty);
+    });
+
+    test(
+      'prune never checks for releases or creates the data directory',
+      () async {
+        final command = cli(notices: true);
+        for (final args in [
+          ['--help'],
+          ['--dry-run'],
+          ['--dry-run', '--output=json'],
+        ]) {
+          expect(await command.run(['prune', ...args]), 0);
+        }
+        expect(errors, isEmpty);
+        for (final args in [
+          <String>[],
+          ['--dry-run', 'path'],
+          ['--dry-run', '--legacy-indexes'],
+          ['--dry-run', '--output', 'sarif'],
+          ['--no-dry-run'],
+        ]) {
+          expect(await command.run(['prune', ...args]), 2);
+        }
+        expect(fetches, 0);
+        expect(await Directory(p.join(root.path, 'data')).exists(), isFalse);
+      },
+    );
+
+    test(
+      'usage diagnostics suppress interactive update notices in machine mode',
+      () async {
+        for (final args in [
+          ['validate', '--output=json'],
+          ['validate', '--unknown', '--output', 'sarif'],
+          ['query', '--group-by=tag', '--output=json'],
+        ]) {
+          errors.clear();
+          output.clear();
+          expect(await cli(notices: true).run(args), 2);
+          expect(errors.single, startsWith('wayfinder: '));
+          expect(output, hasLength(1));
+        }
+        expect(fetches, 0);
+      },
+    );
+
+    test('update --check --version is a usage error', () async {
+      expect(
+        await cli(notices: true).run(['update', '--version=0.0.0', '--check']),
+        2,
+      );
+      expect(
+        errors.single,
+        contains('--check cannot be combined with --version'),
+      );
+      expect(output, isEmpty);
+      expect(fetches, 0);
     });
 
     test('update --check reports through the command line', () async {

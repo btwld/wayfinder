@@ -1,5 +1,14 @@
 # 0.5.0-beta.2 (unreleased)
 
+- Refuse stale skill changes on apply. Replan after `resolution-stale`.
+  Repair only the affected copy and read nested Git skill paths from the
+  repository root. No Profile or lock migration is required.
+- On failed adoption, retain independent edits, the OKF lock and backups
+  needed for recovery. Respect later ignore negations. Generated instructions
+  now target the selected bundle and describe search during a refresh.
+- Resolve paths that leave and reenter a filesystem bundle from its loaded
+  inventory. External path callbacks no longer receive these targets.
+- Skip unused link graph construction and sorting before grouped counts.
 - Fix a Windows race in Profile snapshot caching: two concurrent resolutions
   writing the same snapshot could fail with access-denied or sharing-violation
   errors when one renamed over a file the other held open. A snapshot's name
@@ -41,9 +50,13 @@
   preserving per-test refs/files/locks/cache isolation. Select the full native
   lock-race stress separately on both CI SDKs without changing its repetitions.
 
-- Add library-only `WayfinderProfileResolver.pruneMirrors` with dry-run results
+- Add `WayfinderProfileResolver.pruneMirrors` with dry-run results
   for missing local sources, unused mirrors and owned abandoned clone staging.
-  Preserve package snapshots; evicted mirrors may need fetching for skills.
+  Dry runs include lock and retry state, recorded times and a bounded size
+  estimate. Explicit collection preserves package snapshots but can remove
+  the last copy of a locked skill.
+  Legacy mirrors with linked Git configuration or a redirected common
+  directory are preserved and reported as inspection errors.
   Usage and staging bookkeeping is best-effort.
 - Read committed Profile packages and skills from the project's own repository
   without cloning a mirror or changing the source; see

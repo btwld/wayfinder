@@ -128,13 +128,24 @@ PathTarget resolvePathTarget(
     return inBundle(relative) ? InBundlePath(relative) : missing;
   }
   if (target.startsWith('/')) return missing;
+  // A relative path can climb out and return through the bundle's own
+  // name. Resolve it lexically so candidate files take precedence over disk.
+  final nonFilesystem = rootPath != null && isNonFilesystemRoot(rootPath);
+  if (rootPath != null && !nonFilesystem) {
+    final root = p.normalize(p.absolute(rootPath));
+    final resolved = p.normalize(p.joinAll([root, ...relative.split('/')]));
+    if (p.equals(root, resolved) || p.isWithin(root, resolved)) {
+      final path = p.posix.joinAll(p.split(p.relative(resolved, from: root)));
+      return inBundle(path) ? InBundlePath(path) : missing;
+    }
+  }
   if (outsideBundleExists != null) {
     return OutsidePath(
       missing: !outsideBundleExists(relative),
       relative: relative,
     );
   }
-  if (rootPath != null && isNonFilesystemRoot(rootPath)) {
+  if (nonFilesystem) {
     throw StateError(
       'A non-filesystem bundle root requires outsideBundleExists for external paths; disk lookup is forbidden.',
     );

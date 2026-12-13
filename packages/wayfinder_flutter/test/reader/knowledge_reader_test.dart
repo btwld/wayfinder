@@ -62,6 +62,67 @@ void main() {
     },
   );
   testWidgets(
+    'wide inventory builds rows on demand and opens the last file with large text',
+    (tester) async {
+      final fixture = readerFixture();
+      final project = MemoryKnowledgeProject(
+        id: 'memory',
+        capture: KnowledgeCapture(
+          bundles: fixture.bundles,
+          files: [
+            ...fixture.files,
+            for (var i = 0; i < 80; i++)
+              KnowledgeCapturedFile(
+                bundle: 'docs',
+                path: 'file$i.txt',
+                bytes: [i],
+              ),
+          ],
+        ),
+      );
+      final controller = KnowledgeReaderController(project: project);
+      addTearDown(
+        () => tester.runAsync(() async {
+          await controller.close();
+          controller.dispose();
+          await project.close();
+        }),
+      );
+      await controller.refresh();
+      await tester.pumpWidget(
+        MaterialApp(
+          home: Scaffold(
+            body: MediaQuery(
+              data: const MediaQueryData(textScaler: TextScaler.linear(1.5)),
+              child: KnowledgeReader(controller: controller),
+            ),
+          ),
+        ),
+      );
+      final list = find.byType(ListView);
+      expect(
+        tester.widget<ListView>(list).childrenDelegate,
+        isA<SliverChildBuilderDelegate>(),
+      );
+      final last = find.text('knowledge/file79.txt');
+      expect(last, findsNothing);
+      await tester.scrollUntilVisible(
+        last,
+        400,
+        scrollable: find.descendant(
+          of: list,
+          matching: find.byType(Scrollable),
+        ),
+      );
+      await tester.pumpAndSettle();
+      await tester.tap(last);
+      await tester.pumpAndSettle();
+      expect(controller.source!.bytes, [79]);
+      await tester.pumpWidget(const SizedBox());
+    },
+  );
+
+  testWidgets(
     'same reader/controller browses a real local source and narrow file selector',
     (tester) async {
       late Directory root;
@@ -176,6 +237,150 @@ void main() {
       },
     );
   }
+  for (final outcome in [
+    'unchanged',
+    'changed',
+    'removed',
+    'over budget',
+    'revoked',
+  ]) {
+    test(
+      'refresh reopens the newer selection on its own lease: $outcome',
+      () async {
+        final gate = Completer<KnowledgeCapture>();
+        var loads = 0;
+        final project = CallbackProject(
+          () => ++loads == 1 ? Future.value(readerFixture()) : gate.future,
+        );
+        final c = KnowledgeReaderController(project: project, maxReadBytes: 64);
+        addTearDown(() async {
+          if (!gate.isCompleted) gate.complete(readerFixture());
+          await c.close();
+          c.dispose();
+          await project.close();
+        });
+        await c.refresh();
+        final pending = c.refresh();
+        await c.openConcept('second');
+        final previous = c.selectedFile!;
+        expect(c.concept?.id, 'second');
+        if (outcome == 'revoked') project.revoke();
+        gate.complete(switch (outcome) {
+          'changed' => readerFixture(secondBody: 'new body'),
+          'removed' => readerFixture(secondId: 'third'),
+          'over budget' => readerFixture(secondBody: 'x' * 65),
+          _ => readerFixture(),
+        });
+        await pending;
+        expect(c.refreshing, isFalse);
+        expect(c.loading, isFalse);
+        if (outcome == 'revoked' || outcome == 'removed') {
+          expect(c.snapshot == null, outcome == 'revoked');
+          expect(c.selectedFile, isNull);
+          expect(c.concept, isNull);
+          expect(c.source, isNull);
+          return;
+        }
+        expect(c.selectedFile, isNot(same(previous)));
+        expect(c.selectedFile!.handle.revision, c.snapshot!.revision);
+        if (outcome == 'over budget') {
+          expect(
+            (c.error! as KnowledgeFailure).code,
+            KnowledgeFailureCode.tooLarge,
+          );
+          expect(c.concept, isNull);
+          expect(c.source, isNull);
+          return;
+        }
+        final body = outcome == 'changed' ? 'new body' : 'second body';
+        expect(c.error, isNull);
+        expect(c.concept?.id, 'second');
+        expect(c.concept?.body, body);
+        expect(c.source!.text, endsWith(body));
+      },
+    );
+  }
+
+  test(
+    'refresh rebinds project files by scope even while the old read is pending',
+    () async {
+      final fixture = readerFixture();
+      KnowledgeCapture capture(int byte) => KnowledgeCapture(
+        bundles: fixture.bundles,
+        files: [
+          ...fixture.files,
+          KnowledgeCapturedFile(path: 'first.md', bytes: [byte]),
+        ],
+      );
+      final memory = MemoryKnowledgeProject(id: 'memory', capture: capture(1));
+      final first = await memory.refresh();
+      final oldBytes = await first.read(first.files.last.handle);
+      final read = Completer<KnowledgeSourceBytes>();
+      final old = DelayedSnapshot(first, read);
+      memory.current = capture(2);
+      final gate = Completer<KnowledgeProjectSnapshot>();
+      var loads = 0;
+      final project = QueueProject(
+        () => ++loads == 1 ? Future.value(old) : gate.future,
+      );
+      final c = KnowledgeReaderController(project: project);
+      addTearDown(() async {
+        if (!read.isCompleted) read.complete(oldBytes);
+        if (!gate.isCompleted) gate.complete(await memory.refresh());
+        await c.close();
+        c.dispose();
+        await project.close();
+        await memory.close();
+      });
+      await c.refresh();
+      final refreshing = c.refresh();
+      final pending = c.openFile(first.files.last);
+      gate.complete(await memory.refresh());
+      await refreshing;
+      read.complete(oldBytes);
+      await pending;
+      expect(c.selectedFile!.handle.bundle, isNull);
+      expect(c.source!.bytes, [2]);
+      expect(c.concept, isNull);
+      expect(c.error, isNull);
+    },
+  );
+
+  test(
+    'only completed scenes from the current lease and bundle are reused',
+    () async {
+      final project = MemoryKnowledgeProject(
+        id: 'memory',
+        capture: readerFixture(),
+      );
+      final c = KnowledgeReaderController(project: project);
+      addTearDown(() async {
+        await c.close();
+        c.dispose();
+        await project.close();
+      });
+      await c.refresh();
+      await c.showGraph();
+      final first = c.scene!;
+      await c.openConcept('second');
+      expect(c.scene, isNull);
+      await c.showGraph();
+      expect(c.scene, same(first));
+      expect(c.selectedGraphNodeId, 'second');
+      await c.refresh();
+      await c.showGraph();
+      expect(c.scene, isNot(same(first)));
+      expect(c.scene!.nodes, hasLength(2));
+      c.selectBundle('other');
+      await c.showGraph();
+      expect(c.scene!.nodes, isEmpty);
+      project.revoke();
+      await c.showGraph();
+      expect(c.scene, isNull);
+      expect(c.snapshot, isNull);
+    },
+  );
+
   test('transient refresh retains authorized view; revocation clears and prevents late repopulation', () async {
     Object? failure;
     final project = CallbackProject(() async {

@@ -43,8 +43,9 @@ configuration files or SSH command (`GIT_CONFIG_GLOBAL`, `GIT_SSH_COMMAND`,
 included, in batch mode when it is OpenSSH. Configure credentials in an SSH
 agent, `~/.ssh/config`, `core.sshCommand` or a Git credential helper. A second
 `get` on the same project fails at once while the first runs. CLI and MCP
-`validate` read only a current lock/cache, never fetch, and preserve the
-independent OKF result if the Profile source is unresolved. When the selected
+`validate` use a current lock and may restore a missing package snapshot
+from local Git objects. Neither fetches or changes the lock. An unresolved
+Profile leaves the independent OKF result available. When the selected
 chain has a `matches-generated` rule, `validate --fix` first writes okf's
 generated indexes, then validates, holding okf's bundle lock while it
 writes. Taking that lock leaves `.okf.lock` at the bundle root, as okf's own
@@ -260,16 +261,20 @@ each validation report retains its own gate and `exit_code`.
 positional argument, a nonblank `WAYFINDER_KNOWLEDGE_DIR` also selects one
 explicit bundle. Unset that variable to search all configured bundles. The
 process serves stdio; stdout is reserved for JSON-RPC.
-The tools are `validate` and `index` (no arguments), `search` with a required
-`query` and optional `limit` (1–100, default 5), and `graph` with optional
-`types`, `path_prefixes` and `resolutions`. `validate`, `index`, and `graph`
-return the same JSON as the commands (wrapped per bundle for project
-validate/graph), while `search` returns Markdown matching CLI text search, in
-one text content block. Validation also includes the command's `exit_code`,
-findings, diagnostics and gate without treating a
-completed report as a tool error. `graph` returns the versioned OKF graph JSON
-(`schema_version: "1"`). Mermaid and DOT remain CLI text for an external
-preview.
+Five tools are available.
+
+- `validate` and `index` take no arguments. They return JSON with one report
+  per project bundle, or the selected bundle's result directly. Validation
+  findings and the gate are part of a completed report.
+- `search` takes `query`, an optional `limit` (1–100, default 5) and optional
+  `statuses` and `includeCoverage`. It returns one Markdown text block.
+- `query` takes a live query or a saved ID. It returns top-level `rows` or
+  `groups`, totals and a single page across bundles.
+- `graph` accepts `types`, `path_prefixes` and `resolutions`. It returns
+  versioned graph JSON per bundle. Mermaid and DOT are CLI formats.
+
+For invalid tool arguments, check the [MCP error behavior by protocol
+version](../../docs/queries.md#mcp-and-dart).
 
 Use `index` explicitly before the first search and after source edits. It saves
 document embeddings in the same local app-data directory used by the CLI.
@@ -303,7 +308,7 @@ disconnects. On disconnect, other active operations finish, an `index`
 included, and release their resources; cancellation does not roll back
 indexing. The
 server projects the ordinary OKF graph and does not expose upstream OKF's
-concept-authoring write tools. See [ADR-0012](../../docs/adr/0012-wayfinder-graph-projection.md).
+concept-authoring write tools. See [Project the ordinary OKF graph](../../knowledge/architecture/project-the-ordinary-okf-graph.md).
 
 The `mcp_dart` stdio transport defaults to a 10 MiB incoming frame limit;
 oversized client requests close the transport.
@@ -313,7 +318,7 @@ Tool argument contracts use Ack through `ack_mcp_dart`; versions are in the
 default and normalizes integral JSON numbers before the callback. It preserves
 the advertised nonblank query, 1–100 limit and closed-object constraints.
 
-See [ADR-0011](../../docs/adr/0011-wayfinder-mcp.md) for the MCP adapter's
+See [Serve MCP over the CLI's services](../../knowledge/architecture/serve-mcp-over-shared-services.md) for the MCP adapter's
 decision rationale.
 
 ## Agent skills, project setup and updates
@@ -322,7 +327,7 @@ decision rationale.
 wayfinder skills install [--agent=all|claude|agents]
 wayfinder skills status
 wayfinder setup [<project>] [--bundle=<path>] [--hooks] [--session-hooks]
-wayfinder update [--check] [--version=<version>]
+wayfinder update [--check | --version=<version>]
 ```
 
 Native bundles include the skill family. `skills install` uses the `wayfinder`
@@ -333,14 +338,20 @@ removes a skill it did not install. `setup` adds project-wide `wayfinder mcp` to
 project's `.mcp.json` and preserves other servers; `--bundle=<path>` instead
 binds it to one bundle. To replace an existing single-bundle entry, run
 `wayfinder setup --force`, unset `WAYFINDER_KNOWLEDGE_DIR`, and restart the host.
-`setup --hooks` also runs `wayfinder index <bundle> --detach` after git pulls,
-checkouts and rebases that
-change the bundle (`--bundle` or `knowledge` by default; `.githooks/`, enabled
-with `core.hooksPath`). The git hooks
-skip file checkouts and new clones or worktrees. There are no agent Stop hooks:
-search reports a stale index, and the MCP `index` tool refreshes it. Rerunning
-`setup --hooks` removes the Stop hooks earlier releases added to
-`.claude/settings.json` and `.codex/hooks.json` and keeps every other hook.
+Run `setup --hooks` at the Git root. It refreshes the selected bundle after
+pulls, branch switches, rebases and amendments affecting it. File checkouts
+and new worktrees do not trigger indexing. With project-wide MCP the hooks
+target `knowledge`. For other layouts, index explicitly or pass
+`--bundle=<path>` to restrict **both** hooks and MCP to that one bundle.
+Nested setup leaves the parent hooks path unchanged.
+
+Setup checks the requested files and existing hooks before writing.
+`--force` authorizes replacing only the Wayfinder entry in `.mcp.json`.
+Move customized hook scripts aside deliberately or integrate them manually.
+Setup removes only recognized historical Stop commands, preserves unrelated
+groups, and reports files that it could not safely restore after a failure.
+Use `update --check` for stable discovery and `update --version=<version>`
+for an explicit install. Combining the two returns exit 2.
 
 `setup --session-hooks` separately installs context-only `SessionStart` hooks
 for Claude, Codex, and Gemini, plus a managed `AGENTS.md` pointer for Grok, whose
@@ -355,8 +366,9 @@ upgrade command instead. The Homebrew formula was removed, so a Homebrew
 installation is told to reinstall with the install script. Interactive commands also print a one-line
 stderr notice when a newer stable release exists. That check is the only
 network request Wayfinder makes on its own: at most once a day it reads the
-GitHub Releases API and sends no bundle content. It never runs for `mcp`, when
-stderr is not a terminal, or when `CI` or `WAYFINDER_NO_UPDATE_CHECK` is set.
+GitHub Releases API and sends no bundle content. It skips `mcp`, `query`,
+`prune` and `session-context`, non-interactive stderr, and environments with
+`CI` or `WAYFINDER_NO_UPDATE_CHECK` set.
 
 ## Local storage
 
@@ -405,9 +417,10 @@ An installed `wayfinder` loads the model from its own bundle. A source checkout'
 `wayfinder_embeddings`, download it once into `models/<model-id>/` under the
 same app-data root; deleting that directory costs one download.
 
-`get` keeps each Profile source as a bare mirror under `profiles/`, and the
-package file of each package it read under `profiles/packages/`, which is all
-`validate` reads. A cache from Wayfinder 0.2 has no package files; `validate`
+`get` can read committed objects directly from the project's own repository.
+Other Git sources use bare mirrors under `profiles/`. Package snapshots under
+`profiles/packages/` support offline validation. A cache from Wayfinder 0.2 has
+no package files. In that case `validate`
 copies a missing one out of its source's mirror once, without fetching, and
 runs no Git after that. `profiles/<source>.lock` lets one `get` at a time
 refresh or read a source, and others wait up to two minutes;
@@ -415,7 +428,25 @@ refresh or read a source, and others wait up to two minutes;
 `background-index.lock` lets one `index --detach` run at a time. These locks
 hold across processes and isolates; keep the data directory on a local disk.
 
-Only writers lock. `index` holds the bundle's `writer.lock` for its whole run, so
+Run `wayfinder prune --dry-run` to inspect Profile mirrors and owned clone staging
+in this user's data directory. Add `--output json` for automation. The command
+requires `--dry-run`. It creates no locks or usage records, contacts no remote
+and leaves indexes, models, packages, skills and Git objects untouched.
+
+The report lists entries unused for 30 days, missing local sources confirmed
+by listing the parent, pending deletion retries and old staging directories.
+Each key names an entry under `profiles/`. The `kind` field distinguishes
+`mirror` from `cloneStaging`. An inspection without an existing
+lock is provisional. Busy entries are skipped. Inspection errors return exit 2
+with the affected keys. Size estimates count regular file lengths, omit links
+and can be unknown for large or unreadable trees. Shared objects can make the
+space reclaimed smaller.
+
+Treat every candidate as a request for review. Matching refs cannot prove that
+another copy holds a locked commit. Evicting a mirror leaves snapshots and
+installed skills in place, but reinstalling a skill can fail even after a fetch.
+
+For saved indexes, only writers lock. `index` holds the bundle's `writer.lock` for its whole run, so
 a second `index` of the bundle fails with `Index is busy`. `search` holds no lock:
 it reads the generation `current` names, which never changes, so it keeps working
 while an index runs. To tell whether an index runs, it probes `writer.lock` for
@@ -456,8 +487,8 @@ The checked-in fixture is generic; it is not a conformant profile template or
 independent model-quality benchmark. The [CI workflow](../../.github/workflows/ci.yml)
 runs these checks on the supported native targets.
 
-See [ADR-0010](../../docs/adr/0010-wayfinder-cli.md) for the application decision
-and [ADR-0009](../../docs/adr/0009-local-knowledge-retrieval.md) for model and
+See [Run explicit local operations from one CLI](../../knowledge/architecture/run-explicit-local-operations.md) for the application decision
+and [Embed with a verified local model](../../knowledge/retrieval/embed-with-a-local-model.md) for model and
 ranking limitations.
 
 CLI and MCP search share the ACK query, limit, and default contract. The CLI
@@ -484,8 +515,15 @@ filters. Empty filter values are errors.
 Filters apply before ranking and also constrain relationship context. They work
 with project search, `--bundle`, and explicit bundle paths. They do not change
 ranking, write the index, or generate document embeddings. The query is still
-required. These flags are currently available in the CLI; MCP search retains its
-existing query/limit contract.
+required. For MCP, pass a nonempty list of distinct statuses such as
+`"statuses":["stable"]` to filter by effective status before ranking. Omit
+it to retain historical matches. The other metadata flags are CLI options.
+`"includeCoverage":true` appends the count of visible assets excluded from
+the served index per bundle, or `unknown` if unavailable. The report names
+up to ten bundles, without listing assets. During refresh, counts describe
+the previous generation. Coverage is independent of status filtering.
+Project JSON context now includes `relationship` on typed links, as in
+single-bundle JSON. Strict consumers should allow this optional field.
 
 ## Dense retrieval
 
@@ -508,7 +546,7 @@ Remove CLI `--mode`, including `--mode=dense`, and MCP `mode` from callers.
 Retired BM25/hybrid requests are rejected explicitly, not reinterpreted as
 dense. MCP rejects unsupported fields rather than silently discarding them;
 refresh tool discovery after upgrading. This is a breaking command-contract
-change. See [ADR-0017](../../docs/adr/0017-dense-only-retrieval.md).
+change. See [Retrieve with dense search only](../../knowledge/retrieval/retrieve-with-dense-search-only.md).
 
 Dart callers remove retrieval `mode:` and supply the required encoder to the
 index. [Embeddings migration](../wayfinder_embeddings/README.md#dense-only-migration)

@@ -72,7 +72,7 @@ Concepts, indexes, logs and assets are unchanged.
 CLI exit status is 0 on success (zero matches included), 1 when OKF findings
 refuse a query, and 2 for input, I/O or cancellation errors. JSON refusals contain
 `error: "query-refused"` and the OKF `report`; other failures use the existing
-CLI diagnostic envelope. MCP failures have `isError: true`; empty output does not.
+CLI diagnostic envelope. An empty MCP page is a successful result.
 
 ## Save a query
 
@@ -108,7 +108,16 @@ configuration, lock or index migration is required.
 ## MCP and Dart
 
 MCP `query` accepts exactly one of `query` or `saved`, plus optional integer
-offset/limit. Example arguments:
+offset/limit. Project and single-bundle calls return `rows` or `groups` at
+the top level. The `bundles` list describes the scope. A project has one
+global total and page.
+
+On protocol `2025-11-25`, invalid tool arguments such as `limit: 0` return
+`isError: true`. Clients using `2025-06-18`, `2025-03-26` or `2024-11-05`
+can receive JSON-RPC `-32602` for the same schema error. Supplying both
+`query` and `saved` fails inside the tool on all four versions.
+
+Example arguments
 
 ```json
 {"query": {"where": {"types": ["Guide"]}}, "limit": 20}

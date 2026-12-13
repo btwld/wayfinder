@@ -11,8 +11,8 @@ when too few results survive filtering.
 Install the matching [ObjectBox native library](https://docs.objectbox.io/getting-started)
 for your Dart or Flutter app. For workspace development, the installer verifies
 the archive against the pins in the [native asset manifest](tool/objectbox_assets/manifest.json).
-Change the root override, installer and manifest together when updating the
-workspace's paired runtime.
+Update the root overrides for `objectbox` and `objectbox_generator` together
+with the installer and manifest when changing the workspace runtime.
 
 ## Saved indexes
 

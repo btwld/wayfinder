@@ -6,6 +6,69 @@ import 'package:path/path.dart' as p;
 import 'package:test/test.dart';
 
 void main() {
+  test(
+    'resolve rejects duplicate paths per source before cache or Git',
+    () async {
+      final root = await Directory.systemTemp.createTemp('knowledge-import-');
+      addTearDown(() => root.delete(recursive: true));
+      final lock = File(p.join(root.path, 'sources.lock.json'))
+        ..writeAsStringSync('old lock');
+      final manifest = File(p.join(root.path, 'sources.json'));
+      final source = {
+        'id': 'one',
+        'repository': 'file:///unused',
+        'adapter': 'text',
+        'paths': ['file.md'],
+      };
+      final other = {...source, 'id': 'two'};
+      final calls = <List<String>>[];
+      final importer = KnowledgeImporter(
+        process: (command, cwd) async {
+          calls.add(command);
+          return ProcessResult(
+            0,
+            0,
+            command.contains('rev-parse') ? 'a' * 40 : '',
+            '',
+          );
+        },
+      );
+      await manifest.writeAsString(
+        jsonEncode({
+          'version': 1,
+          'sources': [
+            source,
+            {
+              ...other,
+              'paths': ['file.md', 'file.md'],
+            },
+          ],
+        }),
+      );
+      await expectLater(importer.resolve(root), throwsFormatException);
+      expect(calls, isEmpty);
+      expect(lock.readAsStringSync(), 'old lock');
+      expect(
+        Directory(p.join(root.path, '.wayfinder-import')).existsSync(),
+        isFalse,
+      );
+
+      await manifest.writeAsString(
+        jsonEncode({
+          'version': 1,
+          'sources': [source, other],
+        }),
+      );
+      final resolved = await importer.resolve(root);
+      expect(resolved.sources.map((s) => s.files.single.path), [
+        'file.md',
+        'file.md',
+      ]);
+      expect(await importer.check(root), isEmpty);
+      expect((await importer.plan(root)).existsSync(), isTrue);
+    },
+  );
+
   test('rejects a duplicate source id when paths are safe', () {
     expect(
       () => SourceManifest.fromJson(
@@ -314,6 +377,15 @@ void main() {
             'files': [
               {...file, 'path': '../outside'},
             ],
+          },
+        ],
+      },
+      {
+        ...lock,
+        'sources': [
+          {
+            ...source,
+            'files': [file, file],
           },
         ],
       },

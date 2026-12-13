@@ -76,8 +76,8 @@ class WayfinderMcpServer {
     final project = Directory(canonical);
     final scopeInstructions = root == null
         ? 'Tools operate on all configured project bundles; search ranks them '
-              'together with one global limit. Other tools return reports under '
-              'bundles with name and path.'
+              'together with one global limit. Query returns top-level rows or '
+              'groups. Validate, index and graph return per-bundle reports.'
         : 'Tools operate on the bundle selected at startup.';
     Future<Map<String, Object?>> forBundles(
       Future<Map<String, Object?>> Function(ProjectBundle) action,
@@ -154,8 +154,8 @@ class WayfinderMcpServer {
       description:
           'Check OKF and the selected Profile. Returns the '
           'same report and exit_code as wayfinder validate, wrapped under '
-          'bundles in project mode; findings are a '
-          'completed validation result, not a tool execution error.',
+          'bundles in project mode. Findings are a completed result. '
+          'May restore locked package snapshots from local Git without fetching.',
       input: emptyInput,
       annotations: readOnly,
       callback: (arguments, extra) => call(
@@ -202,36 +202,51 @@ class WayfinderMcpServer {
           'Search the saved index across all configured project bundles, '
           'or the explicit startup bundle. Returns clean Markdown with '
           '## Matches and ## Related Context, original <path>:<lineStart>-<lineEnd> '
-          'citations, essential metadata, and notices. Missing or '
-          'stale indexes require an explicit index call. All lifecycle states '
-          'remain eligible; verify the cited text before answering. Search uses '
-          'dense embeddings and requires the local encoder.',
+          'citations, metadata and notices. A refresh may serve the previous '
+          'index with warnings. On a missing or stale index error, call index. '
+          'All lifecycle states are eligible unless statuses is supplied. '
+          'Set includeCoverage for excluded asset counts by bundle. Verify '
+          'cited text before answering. Requires the local encoder.',
       input: wayfinderSearchInput,
       annotations: readOnly,
       callback: (arguments, extra) => callText(() async {
         final query = arguments['query']! as String;
         final limit = arguments['limit']! as int;
+        final filters = arguments.containsKey('statuses')
+            ? knowledgeMetadataFilterFromInput(arguments)
+            : null;
+        final coverage = arguments['includeCoverage'] == true;
         final cancel = _cancellation(extra.signal);
         if (rootBundle == null) {
           final bundles = (await WayfinderProject.discover(
             project,
             searchAncestors: true,
           )).bundles;
-          return (await _knowledge.search(
+          final result = await _knowledge.search(
             bundles,
             query,
+            filters: filters,
             limit: limit,
             stale: StaleIndexPolicy.serveWhileRefreshing,
             cancel: cancel,
-          )).toMarkdown();
+          );
+          final text = result.toMarkdown();
+          return coverage
+              ? _withCoverage(text, result.bundles, result.freshness)
+              : text;
         }
-        return (await _knowledge.searchBundle(
+        final result = await _knowledge.searchBundle(
           rootBundle,
           query,
+          filters: filters,
           limit: limit,
           stale: StaleIndexPolicy.serveWhileRefreshing,
           cancel: cancel,
-        )).toMarkdown(prefix: rootPrefix);
+        );
+        final text = result.toMarkdown(prefix: rootPrefix);
+        return coverage
+            ? _withCoverage(text, [rootBundle], [result.freshness])
+            : text;
       }),
     );
     server.registerAckTool(
@@ -358,4 +373,29 @@ class WayfinderMcpServer {
     }
     return cancellation;
   }
+}
+
+/// Coverage describes the saved generation, including during a refresh.
+/// Keep notices short, without listing excluded assets or absolute paths.
+String _withCoverage(
+  String text,
+  List<ProjectBundle> bundles,
+  List<KnowledgeSearchFreshness> freshness,
+) {
+  const limit = 10;
+  final report = StringBuffer(text)
+    ..write('\n\n## Excluded assets in the served index');
+  for (final (i, bundle) in bundles.take(limit).indexed) {
+    final count = freshness[i].unindexedCount;
+    final label = switch (count) {
+      null => 'unknown',
+      1 => '1 file',
+      _ => '$count files',
+    };
+    report.write('\n- ${jsonEncode(bundle.path)} | $label');
+  }
+  if (bundles.length > limit) {
+    report.write('\n- ${bundles.length - limit} more bundles omitted');
+  }
+  return report.toString();
 }

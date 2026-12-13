@@ -174,6 +174,525 @@ void main() {
       'args': ['mcp'],
     };
 
+    test('reads and preserves a UTF-8 BOM on settings', () async {
+      final file = File(p.join(project, '.mcp.json'))
+        ..writeAsStringSync('\ufeff{"other":true}');
+      await setup().configureProject(project);
+      final bytes = file.readAsBytesSync();
+      expect(bytes.take(3), [0xef, 0xbb, 0xbf]);
+      expect(config()['other'], isTrue);
+      await setup().configureProject(project);
+      expect(file.readAsBytesSync(), bytes);
+    });
+
+    test('MCP ignores object order and honors argument order', () async {
+      final file = File(p.join(project, '.mcp.json'));
+      const original =
+          '{"mcpServers":{"wayfinder":{"args":["mcp","manual"],'
+          '"command":"wayfinder","type":"stdio"}}}';
+      file.writeAsStringSync(original);
+      await setup().configureProject(project, bundle: 'manual');
+      expect(file.readAsStringSync(), original);
+      final reversed = original.replaceFirst(
+        '"mcp","manual"',
+        '"manual","mcp"',
+      );
+      file.writeAsStringSync(reversed);
+      await expectLater(
+        setup().configureProject(project, bundle: 'manual'),
+        throwsA(predicate((e) => '$e'.contains('--force'))),
+      );
+      expect(file.readAsStringSync(), reversed);
+    });
+
+    Future<ProcessResult> git(List<String> args) => Process.run(
+      'git',
+      ['-C', project, ...args],
+      environment: {
+        'GIT_CONFIG_NOSYSTEM': '1',
+        'GIT_CONFIG_GLOBAL': p.join(root.path, 'empty'),
+      },
+    );
+
+    Future<ProcessResult> localRun(String exe, List<String> args) =>
+        exe == 'git' ? git(args.skip(2).toList()) : Process.run(exe, args);
+
+    for (final conflict in ['post-merge', 'gemini', 'AGENTS.md']) {
+      test(
+        'combined forced setup preflights $conflict before any write',
+        () async {
+          expect((await git(['init', '-q'])).exitCode, 0);
+          final mcp = File(p.join(project, '.mcp.json'))
+            ..writeAsStringSync('{"mcpServers":{"wayfinder":{}}}');
+          final hook = File(p.join(project, '.githooks', 'post-merge'));
+          if (conflict == 'post-merge') {
+            hook.createSync(recursive: true);
+            hook.writeAsStringSync('#!/bin/sh\necho mine\n');
+            if (!Platform.isWindows) {
+              expect(
+                (await Process.run('chmod', ['751', hook.path])).exitCode,
+                0,
+              );
+            }
+          } else if (conflict == 'gemini') {
+            File(p.join(project, '.gemini', 'settings.json'))
+              ..createSync(recursive: true)
+              ..writeAsStringSync('{"hooks":{"SessionStart":false}}');
+          } else {
+            File(p.join(project, 'AGENTS.md')).writeAsStringSync(
+              '<!-- wayfinder:session-start -->\ncustom\n<!-- /wayfinder:session-start -->',
+            );
+          }
+          Map<String, Object> snapshot() => {
+            for (final f in Directory(
+              project,
+            ).listSync(recursive: true).whereType<File>())
+              f.path: [f.statSync().mode, f.readAsBytesSync()],
+          };
+          final before = snapshot();
+          await expectLater(
+            setup(run: localRun).configureProject(
+              project,
+              force: true,
+              hooks: true,
+              sessionHooks: true,
+            ),
+            throwsA(predicate((e) => '$e'.contains(conflict))),
+          );
+          expect(snapshot(), before);
+          expect(mcp.existsSync(), isTrue);
+          expect(
+            (await git([
+              'config',
+              '--local',
+              '--get',
+              'core.hooksPath',
+            ])).exitCode,
+            1,
+          );
+        },
+      );
+    }
+
+    test(
+      'refuses linked hooks and directories without following them',
+      () async {
+        final target = File(p.join(root.path, 'unrelated'))
+          ..writeAsStringSync('mine');
+        final hooks = Directory(p.join(project, '.githooks'))..createSync();
+        final link = Link(p.join(hooks.path, 'post-checkout'))
+          ..createSync(target.path);
+        for (final isDirectory in [false, true]) {
+          if (isDirectory) {
+            link.deleteSync();
+            hooks.deleteSync();
+            Link(hooks.path).createSync(root.path);
+          }
+          await expectLater(
+            setup(run: localRun).configureProject(project, hooks: true),
+            throwsA(predicate((e) => '$e'.contains('unlinked'))),
+          );
+          expect(target.readAsStringSync(), 'mine');
+          expect(File(p.join(project, '.mcp.json')).existsSync(), isFalse);
+        }
+      },
+      testOn: '!windows',
+    );
+
+    test(
+      'migrates the previous rewrite script and composes Stop and startup edits',
+      () async {
+        final rewrite = File(p.join(project, '.githooks', 'post-rewrite'))
+          ..createSync(recursive: true)
+          ..writeAsStringSync(
+            '#!/bin/sh\n'
+            '# Refresh the Wayfinder index when a rebase or amend changed the bundle.\n'
+            'command -v wayfinder >/dev/null 2>&1 || exit 0\n'
+            "git diff --quiet ORIG_HEAD HEAD -- 'manual' 2>/dev/null && exit 0\n"
+            "wayfinder index 'manual' --detach >/dev/null 2>&1 || true\n",
+          );
+        final settings = File(p.join(project, '.claude', 'settings.json'))
+          ..createSync(recursive: true)
+          ..writeAsStringSync(
+            jsonEncode({
+              'hooks': {
+                'Stop': [
+                  {
+                    'hooks': [
+                      {
+                        'type': 'command',
+                        'command':
+                            r'cd "$CLAUDE_PROJECT_DIR" && wayfinder index manual --detach',
+                        'async': true,
+                      },
+                    ],
+                  },
+                ],
+              },
+            }),
+          );
+        for (var i = 0; i < 2; i++) {
+          await setup(run: localRun).configureProject(
+            project,
+            bundle: 'manual',
+            hooks: true,
+            sessionHooks: true,
+          );
+          expect(rewrite.readAsStringSync(), contains('read -r old new'));
+          if (!Platform.isWindows) {
+            expect(rewrite.statSync().mode & 0x40, isNonZero);
+          }
+          expect(
+            (jsonDecode(settings.readAsStringSync())['hooks'] as Map).keys,
+            ['SessionStart'],
+          );
+          expect(
+            (jsonDecode(settings.readAsStringSync())['hooks']['SessionStart']
+                as List),
+            hasLength(1),
+          );
+        }
+        expect(output, contains(contains('Git worktree unavailable')));
+      },
+    );
+
+    test(
+      'failed activation restores unchanged writes and preserves concurrent edits',
+      () async {
+        final mcp = File(p.join(project, '.mcp.json'))
+          ..writeAsStringSync('{"other":1}');
+        final instructions = File(p.join(project, 'AGENTS.md'))
+          ..writeAsStringSync('keep me');
+        if (!Platform.isWindows) {
+          expect(
+            (await Process.run('chmod', ['640', instructions.path])).exitCode,
+            0,
+          );
+        }
+        final mode = instructions.statSync().mode;
+        final hook = File(p.join(project, '.githooks', 'post-merge'));
+        final settings = File(p.join(project, '.codex', 'hooks.json'))
+          ..createSync(recursive: true)
+          ..writeAsStringSync('{}');
+        final tool = setup(
+          run: (exe, args) async {
+            if (exe != 'git') return Process.run(exe, args);
+            if (args.last == '.githooks') {
+              expect(hook.existsSync(), isTrue);
+              expect(instructions.statSync().mode, mode);
+              mcp.writeAsStringSync('changed later');
+              hook.writeAsStringSync('my hook');
+              return ProcessResult(0, 1, '', 'locked config');
+            }
+            return ProcessResult(0, args.contains('--get') ? 1 : 0, '', '');
+          },
+        );
+        await expectLater(
+          tool.configureProject(project, hooks: true, sessionHooks: true),
+          throwsA(
+            predicate(
+              (e) =>
+                  '$e'.contains('locked config') &&
+                  '$e'.contains('Partial setup') &&
+                  '$e'.contains(mcp.path) &&
+                  '$e'.contains(hook.path),
+            ),
+          ),
+        );
+        expect(mcp.readAsStringSync(), 'changed later');
+        expect(hook.readAsStringSync(), 'my hook');
+        expect(instructions.readAsStringSync(), 'keep me');
+        expect(instructions.statSync().mode, mode);
+        expect(settings.readAsStringSync(), '{}');
+        expect(Directory(p.join(project, '.gemini')).existsSync(), isFalse);
+        expect(hook.parent.listSync().map((e) => e.path), [hook.path]);
+        final backup = Directory(project)
+            .listSync(recursive: true)
+            .whereType<File>()
+            .singleWhere((f) => p.basename(f.path) == 'before');
+        expect(backup.readAsStringSync(), '{"other":1}');
+      },
+    );
+
+    test(
+      'a Git configuration lock restores modes and leaves no temporary files',
+      () async {
+        expect((await git(['init', '-q'])).exitCode, 0);
+        final mcp = File(p.join(project, '.mcp.json'))
+          ..writeAsStringSync('{"other":1}');
+        final original = mcp.readAsBytesSync();
+        expect((await Process.run('chmod', ['640', mcp.path])).exitCode, 0);
+        final mode = mcp.statSync().mode;
+        final lock = File(p.join(project, '.git', 'config.lock'))
+          ..writeAsStringSync('busy');
+        await expectLater(
+          setup(
+            run: localRun,
+          ).configureProject(project, hooks: true, sessionHooks: true),
+          throwsA(
+            predicate((e) => '$e'.contains('Could not set core.hooksPath')),
+          ),
+        );
+        expect(mcp.readAsBytesSync(), original);
+        expect(mcp.statSync().mode, mode);
+        expect(
+          Directory(project).listSync().map((e) => p.basename(e.path)),
+          unorderedEquals(['.git', '.mcp.json']),
+        );
+        expect(lock.readAsStringSync(), 'busy');
+        lock.deleteSync();
+        await setup(
+          run: localRun,
+        ).configureProject(project, hooks: true, sessionHooks: true);
+        expect(mcp.statSync().mode, mode);
+        expect(
+          (await git([
+            'config',
+            '--local',
+            '--get',
+            'core.hooksPath',
+          ])).stdout.toString().trim(),
+          '.githooks',
+        );
+      },
+      testOn: '!windows',
+    );
+
+    test('rechecks the hook destination before replacing it', () async {
+      final hook = File(p.join(project, '.githooks', 'post-merge'));
+      final tool = setup(
+        run: (exe, args) async {
+          if (exe == 'chmod') {
+            hook.writeAsStringSync('changed during setup');
+            return Process.run(exe, args);
+          }
+          return ProcessResult(0, args.contains('--get') ? 1 : 0, '', '');
+        },
+      );
+      await expectLater(
+        tool.configureProject(project, hooks: true),
+        throwsA(predicate((e) => '$e'.contains('changed during setup'))),
+      );
+      expect(hook.readAsStringSync(), 'changed during setup');
+      expect(File(p.join(project, '.mcp.json')).existsSync(), isFalse);
+    }, testOn: '!windows');
+
+    test(
+      'cleanup tolerates an unfamiliar shape but startup refuses it',
+      () async {
+        final settings = File(p.join(project, '.claude', 'settings.json'))
+          ..createSync(recursive: true)
+          ..writeAsStringSync('{"hooks":false}');
+        await setup(run: localRun).configureProject(project, hooks: true);
+        expect(settings.readAsStringSync(), '{"hooks":false}');
+        await expectLater(
+          setup(
+            run: localRun,
+          ).configureProject(project, hooks: true, sessionHooks: true),
+          throwsA(predicate((e) => '$e'.contains('hooks must be an object'))),
+        );
+        expect(settings.readAsStringSync(), '{"hooks":false}');
+      },
+    );
+
+    test(
+      'keeps customized session handlers without scheduling a second copy',
+      () async {
+        const original =
+            '{"hooks":{"SessionStart":[{"hooks":[{"type":"command","command":"wayfinder session-context","timeout":9}]}]}}';
+        final settings = File(p.join(project, '.claude', 'settings.json'))
+          ..createSync(recursive: true)
+          ..writeAsStringSync(original);
+        await setup().configureProject(project, sessionHooks: true);
+        expect(settings.readAsStringSync(), original);
+      },
+    );
+
+    test(
+      'a hooks path selected during setup survives without any setup files',
+      () async {
+        var reads = 0;
+        final tool = setup(
+          run: (exe, args) async {
+            if (exe != 'git') return Process.run(exe, args);
+            if (args.contains('--get')) {
+              return ++reads == 1
+                  ? ProcessResult(0, 1, '', '')
+                  : ProcessResult(0, 0, 'custom\n', '');
+            }
+            expect(args.last, isNot('.githooks'));
+            return ProcessResult(0, 0, '', '');
+          },
+        );
+        await expectLater(
+          tool.configureProject(project, hooks: true, sessionHooks: true),
+          throwsA(
+            predicate((e) => '$e'.contains('Git hooks configuration changed')),
+          ),
+        );
+        expect(reads, 2);
+        expect(Directory(project).listSync(), isEmpty);
+      },
+    );
+
+    test(
+      'clean setup recommends the same checked setup for other clones',
+      () async {
+        expect((await git(['init', '-q'])).exitCode, 0);
+        for (var i = 0; i < 2; i++) {
+          output.clear();
+          await setup(run: localRun).configureProject(project, hooks: true);
+          final path = await git([
+            'config',
+            '--local',
+            '--get',
+            'core.hooksPath',
+          ]);
+          expect(path.exitCode, 0);
+          expect(path.stdout.toString().trim(), '.githooks');
+          expect(
+            output.join('\n'),
+            isNot(contains('git config core.hooksPath')),
+          );
+          if (i == 0) {
+            expect(
+              output,
+              contains(contains('wayfinder setup --hooks at the Git root')),
+            );
+          } else {
+            expect(output, contains(contains('already enabled')));
+          }
+        }
+      },
+    );
+
+    test(
+      'leaves the default hooks path active when Git already has a hook',
+      () async {
+        expect((await git(['init', '-q'])).exitCode, 0);
+        final preCommit = File(p.join(project, '.git', 'hooks', 'pre-commit'))
+          ..createSync(recursive: true)
+          ..writeAsStringSync('#!/bin/sh\necho mine\n');
+        if (!Platform.isWindows) {
+          expect(
+            (await Process.run('chmod', ['755', preCommit.path])).exitCode,
+            0,
+          );
+        }
+        final mode = preCommit.statSync().mode;
+        final original = preCommit.readAsBytesSync();
+        Future<void> checkHandler() async {
+          final result = await git(['hook', 'run', 'pre-commit']);
+          expect(result.exitCode, 0, reason: '${result.stderr}');
+          expect('${result.stdout}${result.stderr}', contains('mine'));
+        }
+
+        await checkHandler();
+        final withoutGit = setup(
+          run: (exe, args) async {
+            if (exe == 'git') {
+              throw const ProcessException('git', [], 'not found');
+            }
+            return Process.run(exe, args);
+          },
+        );
+        await withoutGit.configureProject(project, hooks: true);
+        expect(output, contains(contains('Git is unavailable')));
+        expect(output.join('\n'), isNot(contains('git config core.hooksPath')));
+        expect(
+          output,
+          contains(contains('wayfinder setup --hooks at the Git root')),
+        );
+        await checkHandler();
+
+        // Follow the fallback advice once Git is available, then repeat.
+        for (var i = 0; i < 2; i++) {
+          await setup(run: localRun).configureProject(project, hooks: true);
+          expect(
+            (await git([
+              'config',
+              '--local',
+              '--get',
+              'core.hooksPath',
+            ])).exitCode,
+            1,
+          );
+          expect(preCommit.readAsBytesSync(), original);
+          expect(preCommit.statSync().mode, mode);
+          await checkHandler();
+          expect(
+            File(p.join(project, '.githooks', 'post-merge')).existsSync(),
+            isTrue,
+          );
+        }
+        expect(output, contains(contains('Kept existing Git hooks')));
+      },
+    );
+
+    test(
+      'unscoped startup installs once, scoped handlers retain their matcher',
+      () async {
+        final settings = File(p.join(project, '.claude', 'settings.json'))
+          ..createSync(recursive: true);
+        const command = {
+          'type': 'command',
+          'command': 'wayfinder session-context',
+        };
+        const installed = {...command, 'timeout': 5};
+        settings.writeAsStringSync(
+          jsonEncode({
+            'hooks': {
+              'SessionStart': [
+                {
+                  'hooks': [command],
+                },
+              ],
+            },
+          }),
+        );
+        for (var i = 0; i < 2; i++) {
+          await setup().configureProject(project, sessionHooks: true);
+          expect(
+            jsonDecode(settings.readAsStringSync())['hooks']['SessionStart'],
+            [
+              {
+                'hooks': [installed],
+              },
+            ],
+          );
+        }
+        final custom = jsonEncode({
+          'hooks': {
+            'SessionStart': [
+              {
+                'matcher': 'resume',
+                'hooks': [
+                  installed,
+                  {'type': 'command', 'command': 'echo mine'},
+                ],
+              },
+            ],
+          },
+        });
+        settings.writeAsStringSync(custom);
+        await setup().configureProject(project, sessionHooks: true);
+        expect(settings.readAsStringSync(), custom);
+      },
+    );
+
+    test('nested setup leaves the parent hooks path unset', () async {
+      expect((await git(['init', '-q'])).exitCode, 0);
+      final child = Directory(p.join(project, 'tool'))..createSync();
+      await AgentSetup(
+        out: output.add,
+      ).configureProject(child.path, hooks: true);
+      expect(
+        (await git(['config', '--local', '--get', 'core.hooksPath'])).exitCode,
+        1,
+      );
+      expect(output, contains(contains('Git root')));
+    });
+
     test('writes the plugin-equivalent server and is idempotent', () async {
       await setup().configureProject(project);
       expect(config(), {
@@ -366,11 +885,9 @@ void main() {
           'hooks': [other],
         },
       ]);
-      expect(((kept['hooks'] as Map)['SessionStart'] as List).first, {
-        'matcher': 'startup',
-        'hooks': [other],
-      });
-      for (final (index, timeout) in [(0, 5), (1, 5), (2, 5000)]) {
+      expect((kept['hooks'] as Map)['SessionStart'], [grouped]);
+      expect((kept['hooks'] as Map).containsKey('Stop'), isFalse);
+      for (final (index, timeout) in [(1, 5), (2, 5000)]) {
         final config = jsonDecode(first[index]) as Map;
         final groups = (config['hooks'] as Map)['SessionStart'] as List;
         final handler = ((groups.last as Map)['hooks'] as List).single as Map;
@@ -468,6 +985,8 @@ void main() {
       await git(['add', '.']);
       await git(['commit', '-qm', 'start']);
 
+      await git(['commit', '--amend', '-qm', 'message only']);
+      expect(indexed(), isEmpty);
       // A new worktree or a restored file never starts an index.
       await git(['worktree', 'add', '-q', p.join(root.path, 'worktree')]);
       concept.writeAsStringSync('edit\n');
@@ -480,6 +999,15 @@ void main() {
       await git(['merge', '-q', '--ff-only', 'notes']);
       expect(indexed(), isEmpty);
 
+      // ORIG_HEAD still points to the pre-merge commit with 'a' in the bundle.
+      concept.writeAsStringSync('temporary\n');
+      await git(['commit', '-qam', 'change bundle']);
+      concept.writeAsStringSync('a\n');
+      notes.writeAsStringSync('amended\n');
+      await git(['commit', '--amend', '-qam', 'restore bundle']);
+      expect(indexed(), ['index knowledge --detach']);
+      log.deleteSync();
+
       await git(['checkout', '-qb', 'bundle']);
       concept.writeAsStringSync('b\n');
       await git(['commit', '-qam', 'bundle']);
@@ -487,6 +1015,12 @@ void main() {
       expect(indexed(), ['index knowledge --detach']);
       await git(['merge', '-q', '--ff-only', 'bundle']);
       expect(indexed(), hasLength(2));
+      await git(['checkout', '-qb', 'notes-rebase', 'main~1']);
+      notes.writeAsStringSync('another edit\n');
+      await git(['commit', '-qam', 'more notes']);
+      log.deleteSync();
+      await git(['rebase', '-q', 'main']);
+      expect(indexed(), contains('index knowledge --detach'));
     }, testOn: '!windows');
 
     test(
@@ -587,6 +1121,7 @@ void main() {
       ('{"mcpServers": []}', 'knowledge', 'must be an object'),
       (null, '../outside', 'inside the project'),
       (null, '/absolute', 'inside the project'),
+      (null, r'\outside\project', 'inside the project'),
       (null, 'has\nnewline', 'inside the project'),
       (null, 'has\ttab', 'inside the project'),
       (null, 'has\rreturn', 'inside the project'),

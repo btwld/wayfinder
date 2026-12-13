@@ -6,7 +6,8 @@ import 'exception.dart';
 
 /// Where Wayfinder keeps per-user state: Profile sources and their locks
 /// under `profiles/`, project locks under `projects/`, and the retrieval
-/// library's indexes. Everything there is derived and can be rebuilt.
+/// library's indexes. A Profile mirror may hold the only remaining copy
+/// of a locked commit needed to reinstall its skill.
 abstract final class WayfinderDataDirectory {
   /// `WAYFINDER_DATA_DIR` when set; otherwise
   /// `~/Library/Application Support/Wayfinder` on macOS,

@@ -595,6 +595,18 @@ void runLifecycleSuite(GenerationFormatHarness harness) {
           ),
         ),
       );
+      final project = await knowledge.search([bundle], 'password recovery');
+      final context = (project.toJson()['context'] as List)
+          .cast<Map<String, Object?>>();
+      final typed = context.singleWhere(
+        (hit) => hit['reason'] == 'relationship',
+      );
+      expect(typed['bundle'], bundle.name);
+      expect(typed['bundlePath'], bundle.path);
+      expect(typed['viaPath'], 'recovery.md');
+      expect(typed['relationship'], 'related-to');
+      expect(context.first['reason'], 'match');
+      expect(context.first, isNot(contains('relationship')));
     });
 
     test(

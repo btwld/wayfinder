@@ -47,11 +47,16 @@ this conservative revision is not independent per-bundle versioning.
 Every refresh caller owns a distinct lease. Releasing one controller cannot
 invalidate another controller sharing the project. Bundle views borrow their
 parent lease. Refresh publishes only after acquisition succeeds, then releases
-the old lease. Transient refresh errors retain authorized old content; grant
-revocation instead clears content/results immediately. Generation checks prevent
-late refresh/read/layout completions from replacing newer selection or
-repopulating revoked/closed views. Controller close drains its accepted work and
-releases leases; it never closes the borrowed project. Every cleanup is attempted
+the old lease. If the user selects a file while refresh is pending, the reader
+reopens its bundle ID (or project scope) and relative path from the new inventory
+under the same `maxReadBytes` budget. A missing file clears the selection.
+Transient refresh errors retain authorized content. Grant revocation clears
+content immediately. Generation checks prevent late reads and layouts from
+replacing newer selections or repopulating revoked or closed views.
+
+The controller drains accepted work and releases its leases even when a listener
+calls `close()` during the first refresh notification. The host retains ownership
+of the borrowed project. Every cleanup is attempted
 and accepted work drains even when an adapter's cancellation/release fails.
 Background retirement failures are observed immediately and carried to awaited
 `close()`, which rethrows the first cleanup error with its original stack after
@@ -87,10 +92,26 @@ depth, scope and layers, not source I/O. Local scope defaults to depth 1 and
 clamps to 1–3; Whole bundle is opt-in. Attachment/external/unresolved layers stay
 hidden unless requested. Synthetic scene IDs are opaque `/<kind>:...` values;
 resolve them through scene nodes, never as concept IDs. The bundled reader opens
-the whole graph only when Graph is selected. Existing custom hosts can keep
-cached scenes and their own toolbar/query controls. Graph keyboard navigation
-and richer Markdown rendering remain follow-up; ordinary controls are native
-Flutter Material navigation.
+the whole graph only when Graph is selected. It reuses a completed layout for
+the current bundle and lease. A bundle switch, successful refresh, revocation
+or close discards that layout. Custom hosts can keep their own toolbar, query
+controls and cached scenes.
+
+### Keyboard navigation
+
+Click or Tab to focus the canvas. Tab and Shift+Tab move focus out normally.
+The host must update `activeId` when `onSelect` fires. The canvas pans to reveal
+an accepted keyboard selection without changing zoom.
+
+- Arrow keys favor nodes within 45 degrees of the requested direction and
+  give more weight to alignment than distance.
+- Page Down and Page Up cycle forward and backward through all nodes in scene
+  order, including disconnected nodes. With no active node they select the
+  first and last nodes respectively. Modified Page keys stay available to the host.
+- Enter and Space call `onOpen` for the active node.
+- `+` and `-` zoom. `0` fits the graph. Escape dismisses a visible hover card.
+
+The canvas leaves Ctrl, Cmd and Alt shortcuts to the host.
 
 ## Explicitly unavailable, not successful
 

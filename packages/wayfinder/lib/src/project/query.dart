@@ -262,28 +262,6 @@ Future<WayfinderQueryResult> queryWayfinderBundles(
     return desc ? -result : result;
   }
 
-  rows.sort((a, b) {
-    for (final order in query.orderBy) {
-      final left = switch (order.field) {
-        'id' => OkfConceptId.fromDocumentPath(a.path).value,
-        'path' => a.path,
-        _ => value(a.metadata, order.field),
-      };
-      final right = switch (order.field) {
-        'id' => OkfConceptId.fromDocumentPath(b.path).value,
-        'path' => b.path,
-        _ => value(b.metadata, order.field),
-      };
-      final result = compare(left, right, desc: order.descending);
-      if (result != 0) return result;
-    }
-    final bundleOrder = a.bundle.path.compareTo(b.bundle.path);
-    return bundleOrder != 0
-        ? bundleOrder
-        : OkfConceptId.fromDocumentPath(
-            a.path,
-          ).value.compareTo(OkfConceptId.fromDocumentPath(b.path).value);
-  });
   final grouped = query.groupBy != null;
   final output = <Map<String, Object?>>[];
   if (grouped) {
@@ -299,6 +277,28 @@ Future<WayfinderQueryResult> queryWayfinderBundles(
       for (final key in keys) {'key': key, 'count': counts[key]},
     ]);
   } else {
+    rows.sort((a, b) {
+      for (final order in query.orderBy) {
+        final left = switch (order.field) {
+          'id' => OkfConceptId.fromDocumentPath(a.path).value,
+          'path' => a.path,
+          _ => value(a.metadata, order.field),
+        };
+        final right = switch (order.field) {
+          'id' => OkfConceptId.fromDocumentPath(b.path).value,
+          'path' => b.path,
+          _ => value(b.metadata, order.field),
+        };
+        final result = compare(left, right, desc: order.descending);
+        if (result != 0) return result;
+      }
+      final bundleOrder = a.bundle.path.compareTo(b.bundle.path);
+      return bundleOrder != 0
+          ? bundleOrder
+          : OkfConceptId.fromDocumentPath(
+              a.path,
+            ).value.compareTo(OkfConceptId.fromDocumentPath(b.path).value);
+    });
     output.addAll([
       for (final row in rows)
         {

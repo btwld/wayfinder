@@ -11,7 +11,12 @@ final class KnowledgeSearchFreshness {
   const KnowledgeSearchFreshness({
     this.refreshing = false,
     this.changedPaths = const {},
+    this.unindexedCount,
   });
+
+  /// Visible assets omitted from the generation that served the search.
+  /// Null when the provider did not supply coverage.
+  final int? unindexedCount;
 
   /// Another operation was refreshing the bundle's index, and the search
   /// served the last published generation
@@ -128,6 +133,17 @@ final class KnowledgeCitation {
   /// The concept's frontmatter `status`; null when absent, which OKF reads
   /// as `stable`.
   String? get status => _field('status');
+
+  Map<String, Object?> _contextJson({bool project = false}) => {
+    if (project) 'bundle': bundle.name,
+    if (project) 'bundlePath': bundle.path,
+    'chunk': chunk.toMap(),
+    'similarity': similarity,
+    'reason': reason,
+    'viaPath': ?viaPath,
+    'relationship': ?relationship,
+    if (sourceChanged) 'sourceChanged': true,
+  };
 }
 
 /// A search across a project's bundles, ranked together under one limit.
@@ -276,18 +292,7 @@ final class KnowledgeProjectSearch {
           if (match.sourceChanged) 'sourceChanged': true,
         },
     ],
-    'context': [
-      for (final entry in context)
-        {
-          'bundle': entry.bundle.name,
-          'bundlePath': entry.bundle.path,
-          'chunk': entry.chunk.toMap(),
-          'similarity': entry.similarity,
-          'reason': entry.reason,
-          'viaPath': ?entry.viaPath,
-          if (entry.sourceChanged) 'sourceChanged': true,
-        },
-    ],
+    'context': [for (final entry in context) entry._contextJson(project: true)],
     'notices': [for (final notice in notices) notice.text],
   };
 
@@ -363,17 +368,7 @@ final class KnowledgeBundleSearch {
 
   /// The JSON of `wayfinder search <bundle> --output=json`.
   Map<String, Object?> toJson() => {
-    'context': [
-      for (final entry in context)
-        {
-          'chunk': entry.chunk.toMap(),
-          'similarity': entry.similarity,
-          'reason': entry.reason,
-          'viaPath': ?entry.viaPath,
-          'relationship': ?entry.relationship,
-          if (entry.sourceChanged) 'sourceChanged': true,
-        },
-    ],
+    'context': [for (final entry in context) entry._contextJson()],
     'matches': [
       for (final match in matches)
         {

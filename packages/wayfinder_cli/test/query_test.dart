@@ -79,6 +79,10 @@ void main() {
     () async {
       for (final flags in [
         ['--saved=guides', '--type=Guide'],
+        ['--group-by=tag'],
+        ['--order-by=tag'],
+        ['--type=Guide,Guide'],
+        ['--unknown'],
         ['--limit=0'],
         ['--limit=no'],
         ['--offset=-1'],
@@ -98,9 +102,42 @@ void main() {
         );
         expect(err, isNotEmpty);
         expect(result(), isA<Map<String, Object?>>());
+        expect(result()['gate'], {'state': 'INCOMPLETE'});
+        final diagnostic = (result()['diagnostics'] as List).single as Map;
+        expect(diagnostic['id'], 'wayfinder/internal-error');
+        expect(err.single, 'wayfinder: ${diagnostic['message']}');
       }
     },
   );
+  test(
+    'query honors all metadata flags and rejects them beside a saved view',
+    () async {
+      final file = File(p.join(project.path, 'knowledge', 'one.md'));
+      file.writeAsStringSync(
+        '---\ntype: Guide\ntitle: One\ndescription: Example\ntags: [routing]\n---\nText.\n',
+      );
+      const flags = [
+        '--type=Guide,Report',
+        '--tag=routing,other',
+        '--require-tag=routing',
+        '--status=stable',
+        '--path-prefix=one',
+        '--title-contains=ONE',
+        '--description-contains=EXAMPLE',
+      ];
+      expect(await cli.run(['query', ...flags, '--output=json']), 0);
+      expect(result()['total'], 1);
+      expect(err, isEmpty);
+      for (final flag in flags) {
+        out.clear();
+        err.clear();
+        expect(await cli.run(['query', '--saved=guides', flag]), 2);
+        expect(out, isEmpty);
+        expect(err.single, contains('Saved queries cannot be combined'));
+      }
+    },
+  );
+
   test('invalid source produces refusal with exit one', () async {
     await File(
       p.join(project.path, 'knowledge', 'bad.md'),

@@ -27,11 +27,10 @@ void main() {
   });
 
   test(
-    'resolves the Dart objectbox the native library is pinned for',
+    'resolves the ObjectBox runtime and generator pinned for this native library',
     () async {
-      // The pubspec allows any objectbox 6.x from 6.0.0-preview.6, and the
-      // lockfile is not committed; the workspace root's dependency override
-      // holds the Dart release the manifest pairs with the native one.
+      // The workspace lockfile is untracked. Check what pub actually
+      // resolved for both packages against the native asset manifest.
       final manifest =
           jsonDecode(
                 await File(
@@ -39,20 +38,21 @@ void main() {
                 ).readAsString(),
               )
               as Map<String, dynamic>;
-      final library = await Isolate.resolvePackageUri(
-        Uri.parse('package:objectbox/objectbox.dart'),
-      );
-      final pubspec = await File(
-        p.join(p.dirname(p.dirname(library!.toFilePath())), 'pubspec.yaml'),
-      ).readAsString();
-      expect(
-        RegExp(r'^version:\s*(\S+)', multiLine: true).firstMatch(pubspec)?[1],
-        manifest['dartVersion'],
-        reason:
-            'Dart objectbox and the native library move together: update the '
-            "workspace root's dependency override, tool/install_objectbox.sh "
-            'and tool/objectbox_assets/manifest.json in one change.',
-      );
+      for (final package in ['objectbox', 'objectbox_generator']) {
+        final library = await Isolate.resolvePackageUri(
+          Uri.parse('package:$package/$package.dart'),
+        );
+        final pubspec = await File(
+          p.join(p.dirname(p.dirname(library!.toFilePath())), 'pubspec.yaml'),
+        ).readAsString();
+        expect(
+          RegExp(r'^version:\s*(\S+)', multiLine: true).firstMatch(pubspec)?[1],
+          manifest['dartVersion'],
+          reason:
+              'Keep $package aligned with the workspace runtime pin '
+              'and the native manifest.',
+        );
+      }
     },
   );
 

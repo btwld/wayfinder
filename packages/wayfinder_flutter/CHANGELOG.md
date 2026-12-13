@@ -1,5 +1,16 @@
 # 0.2.0 (unreleased)
 
+- Give `KnowledgeGraphCanvas` a visible focus ring on keyboard navigation.
+  Arrows select by direction and Page Down and Page Up cycle through every
+  node. Enter and Space open the active node. `+`, `-` and `0` zoom and fit.
+
+- Reopen a file selected during refresh from the new lease when present.
+  Drain late acquisition and release even when a listener closes the reader
+  during the initial refresh notification.
+
+- Build wide file rows on demand, skip superseded graph layouts and reuse
+  completed layouts within a bundle and lease.
+
 - Show uncaptured local files with their byte size and capture reason in wide
   and narrow file selection. Oversized documents/attachment bundles no longer
   prevent reading the captured documents; selection retains the inventory.

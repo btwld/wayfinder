@@ -7,6 +7,26 @@ import 'package:wayfinder/src/knowledge/manifest.dart';
 import 'reader_test.dart' show fixture;
 
 void main() {
+  test('inventory addresses include bundle scope and must be unique', () {
+    final original = fixture();
+    final projectFile = KnowledgeCapturedFile(path: 'a.md', bytes: [1]);
+    KnowledgeCapture capture(List<KnowledgeCapturedFile> files) =>
+        KnowledgeCapture(files: files, bundles: original.bundles);
+    expect(capture([projectFile, ...original.files]).files, hasLength(3));
+    expect(() => capture([projectFile]), throwsArgumentError);
+    expect(
+      () => capture([...original.files, original.files.first]),
+      throwsArgumentError,
+    );
+    expect(
+      () => capture([
+        ...original.files,
+        KnowledgeCapturedFile(bundle: 'missing', path: 'a.md', bytes: [1]),
+      ]),
+      throwsArgumentError,
+    );
+  });
+
   test('manifest ignores enumeration order and covers inventory bytes', () {
     final original = fixture();
     final reordered = KnowledgeCapture(

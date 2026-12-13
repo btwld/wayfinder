@@ -121,8 +121,10 @@ try {
   `KnowledgeIndexIncompatible` (why). `index` returns at once for a current
   index, reports `IndexProgress` (`scanning`, `loading` from before the
   encoder opens, `embedding` with counts, `publishing`) and checks its
-  `WayfinderCancellation` between steps and batches; a cancelled run writes
-  nothing and leaves the current generation. `search` ranks a project's
+  `WayfinderCancellation` after scanning and between batches. Cancellation
+  before publication leaves the current generation in place. Staging and
+  cleanup may still write files. Once the pointer changes, cleanup failures
+  are retried by a later writer and cancellation cannot undo the commit. `search` ranks a project's
   bundles together under one limit; `searchBundle` searches one bundle with
   its own context policy. Both take a `StaleIndexPolicy`: `refuse`, the
   default, refuses a stale index; `serveWhileRefreshing` serves the last
@@ -149,6 +151,10 @@ try {
   for 30 days, the `get` locks of project roots that no longer exist
   (`WayfinderProfileResolver.pruneProjectLocks`), and model downloads
   abandoned a day ago (`EmbeddingModelCache.removeAbandonedDownloads`).
+  Before removing a missing root's index, `prune` confirms the root is absent
+  from its accessible parent. It keeps uncertain roots and reports them in
+  `KnowledgePruneResult.unavailableRoots`, separately from busy indexes.
+  No background collection runs.
 - **Results.** `KnowledgeProjectSearch` and `KnowledgeBundleSearch` carry
   typed `KnowledgeCitation`s (bundle, path, lines, content, concept ID,
   title, type, status, similarity, why the passage is included, and whether
@@ -231,13 +237,13 @@ try {
   it for that long; the next operation that needs an encoder opens one
   again. okf's bundle lock does not exclude
   isolates, so keep a process's okf bundle I/O, this store's included, on one
-  isolate ([ADR-0018](../../docs/adr/0018-embeddable-libraries.md)).
+  isolate ([Expose embeddable libraries and leave resources to the host](../../knowledge/architecture/expose-embeddable-libraries.md)).
 
 `package:wayfinder_embeddings/testing.dart` has `DeterministicTestEmbedder` and
 `DeterministicEncoderProvider`: 384-dimension vectors from hashed words, which
 exercise indexing, storage and search in tests without a model. They check
 mechanisms; they are no relevance evidence
-([ADR-0017](../../docs/adr/0017-dense-only-retrieval.md)).
+([Retrieve with dense search only](../../knowledge/retrieval/retrieve-with-dense-search-only.md)).
 
 ### Markdown retrieval context
 
@@ -356,7 +362,7 @@ are fixed in its source. The basic example is a model-free preview.
 evaluation; it is not an interactive OKF bundle search interface. Use the
 `KnowledgeSnapshot`/`KnowledgeIndex` API for a consumer's own bundle and query.
 
-The [accepted decision](../../docs/adr/0009-local-knowledge-retrieval.md) keeps
+The [accepted decision](../../knowledge/retrieval/embed-with-a-local-model.md) keeps
 XS as the local model.
 
 ## Ingest and search
@@ -543,6 +549,13 @@ cache is copied from there and remains in that cache. From this package, add
 `dart run tool/prepare_model.dart` or `dart run tool/build_wayfinder_embeddings.dart` to
 require an already staged or cached model. Native build hooks may still need
 their own runtime cache; `--offline` controls model acquisition only.
+
+To compare a cold download with verified offline reuse, run
+`dart run tool/benchmark_model_preparation.dart OUTPUT_JSON` from this
+package. Supply a new output path. The benchmark downloads the pinned model
+into a temporary cache, verifies and stages it, then repeats preparation
+offline. The JSON records both durations in milliseconds and the model
+payload size in bytes. The temporary cache is removed after the run.
 
 Hook settings live once in the workspace `pubspec.yaml`. When consuming this
 package from another app or workspace, configure its root pubspec explicitly:
@@ -805,7 +818,7 @@ its license and conversion attribution are in `tool/model_assets/`.
 ## Dense-only migration
 
 This is a breaking Dart and command-contract change, selected for product
-simplicity in [ADR-0017](../../docs/adr/0017-dense-only-retrieval.md):
+simplicity in [Retrieve with dense search only](../../knowledge/retrieval/retrieve-with-dense-search-only.md):
 
 - Supply `embedder:` to `KnowledgeIndex` and `KnowledgeIndex.fromSnapshot`.
 - Remove `KnowledgeRetrievalMode`, search `mode:`, and OKF `candidateLimit:`.

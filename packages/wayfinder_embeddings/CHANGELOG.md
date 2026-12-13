@@ -1,5 +1,12 @@
 # 0.6.0-beta.1 (unreleased)
 
+- Scope embedding input hashes by encoder source and effective model.
+  Ambiguous legacy mutable entries re-encode once. Saved generation
+  identities and formats are unchanged.
+- Respect cancellation after scanning a current index. Retain uncertain
+  roots during explicit pruning and report `unavailableRoots`.
+- Expose optional per-generation excluded asset counts in search freshness
+  and include the typed `relationship` in project JSON context when present.
 - Keep a successfully published index usable when listing old generations
   for cleanup fails. The next writer retries cleanup.
 - Add `KnowledgeSearchPolicy.secondPassageMargin`: a document's second-best

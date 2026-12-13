@@ -146,6 +146,12 @@ class Updater {
   final Map<String, String> _environment;
 
   Future<void> run({bool check = false, String? version}) async {
+    if (check && version != null) {
+      throw const WayfinderException(
+        'usage',
+        '--check cannot be combined with --version.',
+      );
+    }
     if (version != null && !_published.hasMatch(version)) {
       throw const WayfinderException(
         'update-failed',

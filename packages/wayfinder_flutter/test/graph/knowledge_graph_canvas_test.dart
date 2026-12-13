@@ -3,6 +3,7 @@ import 'dart:ui' as ui;
 
 import 'package:flutter/gestures.dart';
 import 'package:flutter/rendering.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter/widgets.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:wayfinder_flutter/wayfinder_flutter.dart';
@@ -334,6 +335,341 @@ void main() {
     await tester.tapAt(right);
     await tester.pumpAndSettle();
     expect(opened, ['right']);
+  });
+
+  group('keyboard', () {
+    Future<void> focus(WidgetTester tester) async {
+      // A click on nothing takes focus without selecting.
+      await tester.tapAt(const Offset(4, 4));
+      await tester.pump(const Duration(milliseconds: 400));
+    }
+
+    testWidgets('a hardware key shows focus after touch without moving', (
+      tester,
+    ) async {
+      final manager = FocusManager.instance;
+      final strategy = manager.highlightStrategy;
+      addTearDown(() => manager.highlightStrategy = strategy);
+      manager.highlightStrategy = FocusHighlightStrategy.automatic;
+      await _pump(tester, _scene());
+      await tester.tapAt(const Offset(4, 4));
+      await tester.pumpAndSettle();
+      BoxBorder? border() {
+        final box = tester.widget<DecoratedBox>(
+          find
+              .descendant(
+                of: find.byType(KnowledgeGraphCanvas),
+                matching: find.byWidgetPredicate(
+                  (widget) =>
+                      widget is DecoratedBox &&
+                      widget.position == DecorationPosition.foreground,
+                ),
+              )
+              .first,
+        );
+        return (box.decoration as BoxDecoration).border;
+      }
+
+      expect(manager.highlightMode, FocusHighlightMode.touch);
+      expect(border(), isNull);
+      await tester.sendKeyEvent(LogicalKeyboardKey.arrowUp);
+      await tester.pumpAndSettle();
+      expect(manager.highlightMode, FocusHighlightMode.traditional);
+      expect(border(), isNotNull);
+      await tester.tapAt(const Offset(4, 4));
+      await tester.pumpAndSettle();
+      expect(border(), isNull);
+    });
+
+    testWidgets('Tab and arrows reveal a zoomed selection before opening it', (
+      tester,
+    ) async {
+      final scene = _scene();
+      var active = 'focus';
+      final opened = <String>[];
+      final after = FocusNode();
+      addTearDown(after.dispose);
+      await tester.pumpWidget(
+        WidgetsApp(
+          color: const Color(0xff000000),
+          builder: (context, _) => FocusTraversalGroup(
+            child: Column(
+              children: [
+                const Focus(autofocus: true, child: Text('Before')),
+                Expanded(
+                  child: StatefulBuilder(
+                    builder: (context, update) => KnowledgeGraphCanvas(
+                      scene: scene,
+                      palette: KnowledgeTypePalette.of(const []),
+                      activeId: active,
+                      attentionOf: (_) => null,
+                      onSelect: (id) => update(() => active = id),
+                      onOpen: opened.add,
+                    ),
+                  ),
+                ),
+                Focus(focusNode: after, child: const Text('After')),
+              ],
+            ),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+      await tester.sendKeyEvent(LogicalKeyboardKey.tab);
+      await tester.pumpAndSettle();
+      final state = _state(tester);
+      final fitted = state.globalPositionOf('focus');
+      await tester.sendKeyEvent(LogicalKeyboardKey.arrowRight);
+      await tester.pumpAndSettle();
+      expect(state.globalPositionOf('focus'), fitted);
+      await tester.sendKeyEvent(LogicalKeyboardKey.arrowLeft);
+      await tester.pumpAndSettle();
+      for (var i = 0; i < 6; i++) {
+        await tester.sendKeyEvent(LogicalKeyboardKey.equal);
+      }
+      final bounds = tester.getRect(find.byType(KnowledgeGraphCanvas));
+      expect(bounds.contains(state.globalPositionOf('right')!), isFalse);
+      double spacing() =>
+          (state.globalPositionOf('right')! - state.globalPositionOf('focus')!)
+              .distance;
+      final zoomedSpacing = spacing();
+      await tester.sendKeyEvent(LogicalKeyboardKey.arrowRight);
+      await tester.pumpAndSettle();
+      expect(active, 'right');
+      expect(
+        bounds.deflate(20).contains(state.globalPositionOf(active)!),
+        isTrue,
+      );
+      expect(spacing(), closeTo(zoomedSpacing, 0.01));
+      await tester.sendKeyEvent(LogicalKeyboardKey.enter);
+      expect(opened, ['right']);
+      await tester.sendKeyEvent(LogicalKeyboardKey.tab);
+      await tester.pumpAndSettle();
+      expect(after.hasFocus, isTrue);
+    });
+
+    for (final disconnected in [false, true]) {
+      testWidgets(
+        'Page keys reveal and open every node in both directions (disconnected: $disconnected)',
+        (tester) async {
+          // The connected five-node layout puts C outside all incoming arrow routes.
+          final ids = ['A', 'B', 'C', 'D', 'E', if (disconnected) 'F'];
+          final graph = KnowledgeGraph(
+            bundle: 'b',
+            nodes: [
+              for (final id in ids)
+                KnowledgeGraphNode(
+                  id: id,
+                  path: 'knowledge/$id.md',
+                  title: id,
+                  type: 'Guide',
+                ),
+            ],
+            edges: [
+              for (final pair in [
+                'AB',
+                'AC',
+                'AD',
+                'BC',
+                'BE',
+                'CD',
+                'CE',
+                'DE',
+              ])
+                KnowledgeGraphEdge(
+                  source: pair[0],
+                  target: pair[1],
+                  origin: KnowledgeLinkOrigin.body,
+                  resolution: KnowledgeLinkResolution.resolvedConcept,
+                ),
+            ],
+          );
+          final scene = knowledgeGraphScene(
+            graph,
+            const KnowledgeGraphQuery(scope: KnowledgeGraphScope.whole),
+          );
+
+          final opened = <String>[];
+          String? active;
+          await tester.pumpWidget(
+            WidgetsApp(
+              color: const Color(0xff000000),
+              builder: (context, _) => StatefulBuilder(
+                builder: (context, update) => KnowledgeGraphCanvas(
+                  scene: scene,
+                  palette: KnowledgeTypePalette.of(const []),
+                  activeId: active,
+                  attentionOf: (_) => null,
+                  onSelect: (id) => update(() => active = id),
+                  onOpen: opened.add,
+                ),
+              ),
+            ),
+          );
+          await tester.pumpAndSettle();
+          await focus(tester);
+          final state = _state(tester);
+          final bounds = tester
+              .getRect(find.byType(KnowledgeGraphCanvas))
+              .deflate(16);
+          double spacing() =>
+              (state.globalPositionOf('A')! - state.globalPositionOf('B')!)
+                  .distance;
+          final fitted = spacing();
+          for (final zoom in [false, true]) {
+            if (zoom) {
+              for (var i = 0; i < 6; i++) {
+                await tester.sendKeyEvent(LogicalKeyboardKey.equal);
+              }
+              expect(spacing(), greaterThan(fitted));
+            }
+            final distance = spacing();
+            for (final forward in [true, false]) {
+              opened.clear();
+              final order = forward ? ids : ids.reversed;
+              for (final id in order) {
+                await tester.sendKeyEvent(
+                  forward
+                      ? LogicalKeyboardKey.pageDown
+                      : LogicalKeyboardKey.pageUp,
+                );
+                await tester.pumpAndSettle();
+                expect(active, id);
+                expect(bounds.contains(state.globalPositionOf(id)!), isTrue);
+                expect(spacing(), closeTo(distance, 0.01));
+                await tester.sendKeyEvent(
+                  forward ? LogicalKeyboardKey.enter : LogicalKeyboardKey.space,
+                );
+              }
+              expect(opened, orderedEquals(order));
+              // Wrap to the far end, the starting point for the next pass.
+              await tester.sendKeyEvent(
+                forward
+                    ? LogicalKeyboardKey.pageDown
+                    : LogicalKeyboardKey.pageUp,
+              );
+              await tester.pumpAndSettle();
+              expect(active, order.first);
+            }
+          }
+        },
+      );
+    }
+
+    testWidgets('an arrow selects the nearest node in its direction', (
+      tester,
+    ) async {
+      final selected = <String>[];
+      await _pump(tester, _scene(), onSelect: selected.add);
+      await focus(tester);
+      await tester.sendKeyEvent(LogicalKeyboardKey.arrowRight);
+      await tester.sendKeyEvent(LogicalKeyboardKey.arrowLeft);
+      expect(selected, ['right', 'left']);
+    });
+
+    testWidgets('an arrow with no node that way selects nothing', (
+      tester,
+    ) async {
+      final selected = <String>[];
+      await _pump(tester, _scene(), onSelect: selected.add);
+      await focus(tester);
+      await tester.sendKeyEvent(LogicalKeyboardKey.arrowUp);
+      expect(selected, isEmpty);
+    });
+
+    testWidgets('with nothing active the first arrow selects the focus', (
+      tester,
+    ) async {
+      final selected = <String>[];
+      await _pump(tester, _scene(), activeId: null, onSelect: selected.add);
+      await focus(tester);
+      await tester.sendKeyEvent(LogicalKeyboardKey.arrowDown);
+      expect(selected, ['focus']);
+    });
+
+    testWidgets('Enter and Space open the active node', (tester) async {
+      final opened = <String>[];
+      await _pump(tester, _scene(), activeId: 'left', onOpen: opened.add);
+      await focus(tester);
+      await tester.sendKeyEvent(LogicalKeyboardKey.enter);
+      await tester.sendKeyEvent(LogicalKeyboardKey.space);
+      expect(opened, ['left', 'left']);
+    });
+
+    testWidgets('keys with a modifier are left to the host', (tester) async {
+      final selected = <String>[];
+      await _pump(tester, _scene(), onSelect: selected.add);
+      await focus(tester);
+      for (final modifier in [
+        LogicalKeyboardKey.controlLeft,
+        LogicalKeyboardKey.metaLeft,
+        LogicalKeyboardKey.altLeft,
+        LogicalKeyboardKey.shiftLeft,
+      ]) {
+        await tester.sendKeyDownEvent(modifier);
+        if (modifier != LogicalKeyboardKey.shiftLeft) {
+          await tester.sendKeyEvent(LogicalKeyboardKey.arrowRight);
+        }
+        await tester.sendKeyEvent(LogicalKeyboardKey.pageDown);
+        await tester.sendKeyEvent(LogicalKeyboardKey.pageUp);
+        await tester.sendKeyUpEvent(modifier);
+      }
+      expect(selected, isEmpty);
+    });
+
+    testWidgets('plus and minus zoom and zero fits', (tester) async {
+      await _pump(tester, _scene());
+      await focus(tester);
+      final fitted = _state(tester).globalPositionOf('right')!;
+      await tester.sendKeyEvent(LogicalKeyboardKey.equal);
+      expect(
+        (_state(tester).globalPositionOf('right')! -
+                _state(tester).globalPositionOf('focus')!)
+            .distance,
+        greaterThan(
+          (fitted - _state(tester).globalPositionOf('focus')!).distance,
+        ),
+      );
+      final state = _state(tester);
+      double spacing() =>
+          (state.globalPositionOf('right')! - state.globalPositionOf('focus')!)
+              .distance;
+      final zoomed = spacing();
+      await tester.sendKeyEvent(LogicalKeyboardKey.minus);
+      expect(spacing(), lessThan(zoomed));
+      await tester.sendKeyEvent(LogicalKeyboardKey.equal);
+      await tester.sendKeyEvent(LogicalKeyboardKey.digit0);
+      await tester.pumpAndSettle();
+      expect(
+        _state(tester).globalPositionOf('right')!.dx,
+        closeTo(fitted.dx, 1),
+      );
+    });
+
+    testWidgets('Escape dismisses a card and otherwise passes through', (
+      tester,
+    ) async {
+      await _pump(tester, _scene());
+      await focus(tester);
+      final mouse = await tester.createGesture(kind: PointerDeviceKind.mouse);
+      addTearDown(mouse.removePointer);
+      await mouse.addPointer(location: Offset.zero);
+      await mouse.moveTo(_state(tester).globalPositionOf('right')!);
+      await tester.pumpAndSettle();
+      final card = find.byKey(const Key('graph-hover-card'));
+      expect(card, findsOneWidget);
+      expect(await tester.sendKeyEvent(LogicalKeyboardKey.escape), isTrue);
+      await tester.pumpAndSettle();
+      expect(card, findsNothing);
+      expect(await tester.sendKeyEvent(LogicalKeyboardKey.escape), isFalse);
+    });
+
+    testWidgets('unrelated keys are not handled', (tester) async {
+      await _pump(tester, _scene());
+      await focus(tester);
+      expect(await simulateKeyDownEvent(LogicalKeyboardKey.keyA), isFalse);
+      await simulateKeyUpEvent(LogicalKeyboardKey.keyA);
+    });
   });
 
   testWidgets('a click on nothing selects nothing', (tester) async {

@@ -18,27 +18,33 @@ import 'package:wayfinder_embeddings/testing.dart';
 import 'support.dart';
 
 void main() {
-  test('CLI publishes the SQLite marker that MCP reads', () async {
-    final temp = await Directory.systemTemp.createTemp('wayfinder-cli-to-mcp-');
-    addTearDown(() => temp.delete(recursive: true));
+  Future<Directory> copyKnowledge(Directory temp) async {
     final bundle = await Directory(p.join(temp.path, 'knowledge')).create();
     for (final file in Directory(
       'test/fixtures/knowledge',
     ).listSync().whereType<File>()) {
       await file.copy(p.join(bundle.path, p.basename(file.path)));
     }
-    WayfinderKnowledgeStore store({bool retain = false}) =>
-        WayfinderKnowledgeStore(
-          dataDirectory: Directory(p.join(temp.path, 'data')),
-          encoder: DeterministicEncoderProvider(
-            create: () => DeterministicTestEmbedder(vectorOf: keywordVector),
-          ),
-          retainEncoder: retain,
-          formats: const [SqliteGenerationFormat()],
-        );
+    return bundle;
+  }
+
+  WayfinderKnowledgeStore sqliteStore(Directory temp, {bool retain = false}) =>
+      WayfinderKnowledgeStore(
+        dataDirectory: Directory(p.join(temp.path, 'data')),
+        encoder: DeterministicEncoderProvider(
+          create: () => DeterministicTestEmbedder(vectorOf: keywordVector),
+        ),
+        retainEncoder: retain,
+        formats: const [SqliteGenerationFormat()],
+      );
+
+  test('CLI publishes the SQLite marker that MCP reads', () async {
+    final temp = await Directory.systemTemp.createTemp('wayfinder-cli-to-mcp-');
+    addTearDown(() => temp.delete(recursive: true));
+    final bundle = await copyKnowledge(temp);
     final output = <String>[];
     final errors = <String>[];
-    final cliStore = store();
+    final cliStore = sqliteStore(temp);
     addTearDown(cliStore.dispose);
     final cli = WayfinderCli(
       out: output.add,
@@ -73,7 +79,7 @@ void main() {
     );
     final serving = WayfinderMcpServer(
       rootPath: bundle.path,
-      knowledge: store(retain: true),
+      knowledge: sqliteStore(temp, retain: true),
     ).serve(transport: transport);
     final client = McpClient(
       const Implementation(name: 'wayfinder-test', version: '1.0.0'),
@@ -110,16 +116,119 @@ void main() {
     expect(errors, isEmpty);
   });
 
+  for (final project in [false, true]) {
+    test(
+      'a fresh ${project ? "project" : "bundle"} search can request status and coverage',
+      () async {
+        final temp = await Directory.systemTemp.createTemp(
+          'wayfinder-mcp-coverage-',
+        );
+        addTearDown(() => temp.delete(recursive: true));
+        final root = await copyKnowledge(temp);
+        final bundle = ProjectBundle('knowledge', 'knowledge', root.path);
+        final article = File(p.join(root.path, 'recovery.md'));
+        await article.writeAsString(
+          (await article.readAsString()).replaceFirst(
+            'status: stable',
+            'status: deprecated',
+          ),
+        );
+        // Only the deprecated article matches the encoder's password keyword.
+        await File(p.join(root.path, 'access.md')).writeAsString(
+          '---\ntitle: Account access\ntype: reference\nstatus: stable\n---\n'
+          '# Account access\n\nUse a backup code to sign in.\n',
+        );
+        await File(p.join(root.path, 'private.pdf')).writeAsString('omitted');
+        await File(p.join(root.path, '.hidden')).writeAsString('ignored');
+        final writer = sqliteStore(temp);
+        try {
+          final index = await writer.index(bundle);
+          expect(index.unindexedFiles, ['private.pdf']);
+        } finally {
+          await writer.dispose();
+        }
+        final incoming = StreamController<List<int>>();
+        final outgoing = StreamController<List<int>>();
+        final transport = IOStreamTransport(
+          stream: incoming.stream,
+          sink: outgoing.sink,
+        );
+        final serving = WayfinderMcpServer(
+          rootPath: project ? null : root.path,
+          workingDirectory: temp,
+          knowledge: sqliteStore(temp),
+        ).serve(transport: transport);
+        final client = McpClient(
+          const Implementation(name: 'coverage-test', version: '1'),
+        );
+        await client.connect(
+          IOStreamTransport(stream: outgoing.stream, sink: incoming.sink),
+        );
+        Future<String> search(Map<String, Object?> options) async {
+          final result = await client.callTool(
+            CallToolRequest(
+              name: 'search',
+              arguments: {'query': 'password', 'limit': 1, ...options},
+            ),
+          );
+          expect(
+            result.isError,
+            isNot(true),
+            reason: result.content.toString(),
+          );
+          return (result.content.single as TextContent).text;
+        }
+
+        try {
+          final original = await search({});
+          expect(original, contains('recovery.md:'));
+          expect(original, contains('deprecated; match'));
+          expect(original, isNot(contains('access.md:')));
+          expect(original, isNot(contains('Excluded assets')));
+          expect(
+            await search({
+              'statuses': ['deprecated'],
+              'includeCoverage': false,
+            }),
+            original,
+          );
+          final report = await search({'includeCoverage': true});
+          expect(report, startsWith(original));
+          expect(report, contains('Excluded assets'));
+          expect(report, contains('"knowledge" | 1 file'));
+          expect(report, isNot(contains('private.pdf')));
+          final filtered = await search({
+            'statuses': ['stable'],
+            'includeCoverage': true,
+          });
+          expect(filtered, isNot(contains('recovery.md')));
+          final scope = project ? 'knowledge; ' : '';
+          expect(
+            filtered,
+            contains('### knowledge/access.md:8-8 [${scope}stable; match]'),
+            reason: 'Filter before applying the one-result limit',
+          );
+          expect(filtered, contains('1 file'));
+          final empty = await search({
+            'statuses': ['draft'],
+            'includeCoverage': true,
+          });
+          expect(empty, contains('No passages found'));
+          expect(empty, contains('1 file'));
+        } finally {
+          await client.close();
+          await transport.close();
+          await serving;
+        }
+      },
+    );
+  }
+
   test('search serves the published index with notices while another '
       'process indexes, and index reports busy', () async {
     final temp = await Directory.systemTemp.createTemp('wayfinder-mcp-read-');
     addTearDown(() => temp.delete(recursive: true));
-    final bundle = await Directory(p.join(temp.path, 'knowledge')).create();
-    for (final file in Directory(
-      'test/fixtures/knowledge',
-    ).listSync().whereType<File>()) {
-      await file.copy(p.join(bundle.path, p.basename(file.path)));
-    }
+    final bundle = await copyKnowledge(temp);
     final incoming = StreamController<List<int>>();
     addTearDown(() => incoming.close());
     final outgoing = StreamController<List<int>>();
@@ -614,6 +723,21 @@ void main() {
               name: 'validate',
               arguments: {'strict': true},
             ),
+            for (final bad in <Object?>[
+              'stable',
+              [],
+              [' '],
+              ['stable', 'stable'],
+              [1],
+            ])
+              CallToolRequest(
+                name: 'search',
+                arguments: {'query': 'x', 'statuses': bad},
+              ),
+            const CallToolRequest(
+              name: 'search',
+              arguments: {'query': 'x', 'includeCoverage': 'yes'},
+            ),
             const CallToolRequest(name: 'search', arguments: {}),
             const CallToolRequest(name: 'search', arguments: {'query': '  '}),
             const CallToolRequest(name: 'search', arguments: {'query': ''}),
@@ -866,6 +990,24 @@ void main() {
         await serving;
         await project.delete(recursive: true);
       });
+
+      test(
+        'reports unknown coverage separately for each project bundle',
+        () async {
+          final result = await client.callTool(
+            const CallToolRequest(
+              name: 'search',
+              arguments: {'query': 'caching', 'includeCoverage': true},
+            ),
+          );
+          expect(result.isError, isNot(true));
+          final text = (result.content.single as TextContent).text;
+          for (final path in paths) {
+            expect(text, contains('"$path" | unknown'));
+          }
+          expect(knowledge.calls, hasLength(1));
+        },
+      );
 
       test(
         'search defaults to all configured bundles with CLI-equivalent ranking and citations',

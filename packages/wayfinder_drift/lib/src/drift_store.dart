@@ -69,21 +69,26 @@ class DriftStore extends BaseStore {
     required Set<String> removeChunkIds,
   }) async {
     _ensureOpen();
-    validateReplacementIds([
-      ...chunks.map((c) => c.id),
-      ...embeddings.map((e) => e.chunkId),
-    ], removeChunkIds);
-    // Prepare/validate all payloads before a write transaction begins.
-    final metadata = [for (final chunk in chunks) jsonEncode(chunk.metadata)];
-    final vectors = [
-      for (final embedding in embeddings) encodeFloat32(embedding.vector),
+    // Own the batch before yielding to Drift. Keep each immutable item
+    // with its validated payload even if the caller reuses the collections.
+    final chunkRows = [
+      for (final chunk in chunks) (chunk, jsonEncode(chunk.metadata)),
     ];
+    final embeddingRows = [
+      for (final embedding in embeddings)
+        (embedding, encodeFloat32(embedding.vector)),
+    ];
+    final removals = Set.of(removeChunkIds);
+    final ids = {for (final (chunk, _) in chunkRows) chunk.id};
+    validateReplacementIds([
+      ...ids,
+      for (final (embedding, _) in embeddingRows) embedding.chunkId,
+    ], removals);
     await _database.transaction(() async {
       final ordinals = <String, int>{};
       var next = 0;
-      if (chunks.isNotEmpty) {
+      if (ids.isNotEmpty) {
         final table = _database.storedChunks;
-        final ids = chunks.map((chunk) => chunk.id).toSet();
         // One JSON array parameter stays below SQLite's variable limit.
         final rows = await _database
             .customSelect(
@@ -104,7 +109,7 @@ class DriftStore extends BaseStore {
           next = (row.read(maximum) ?? -1) + 1;
         }
       }
-      for (final (i, chunk) in chunks.indexed) {
+      for (final (chunk, metadata) in chunkRows) {
         final ordinal = ordinals.putIfAbsent(chunk.id, () => next++);
         await _database
             .into(_database.storedChunks)
@@ -117,11 +122,11 @@ class DriftStore extends BaseStore {
                 lineEnd: chunk.lineEnd,
                 content: chunk.content,
                 type: chunk.type,
-                metadataJson: metadata[i],
+                metadataJson: metadata,
               ),
             );
       }
-      for (final (i, embedding) in embeddings.indexed) {
+      for (final (embedding, vector) in embeddingRows) {
         try {
           await _database
               .into(_database.storedEmbeddings)
@@ -131,7 +136,7 @@ class DriftStore extends BaseStore {
                   source: embedding.source,
                   model: embedding.modelName,
                   dimension: embedding.vector.length,
-                  vector: vectors[i],
+                  vector: vector,
                   scaleForSearch: Value(
                     !hasBoundedCosineScale(embedding.vector),
                   ),
@@ -150,7 +155,7 @@ class DriftStore extends BaseStore {
           rethrow;
         }
       }
-      for (final id in removeChunkIds) {
+      for (final id in removals) {
         await (_database.delete(
           _database.storedChunks,
         )..where((t) => t.id.equals(id))).go();

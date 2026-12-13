@@ -64,7 +64,7 @@ Validation derives the deterministic gate; contextual Profile judgment remains a
 agent/reviewer responsibility. Indexing and search require the full runtime
 bundle, so do not copy just the executable. The source repository's illustrative
 project is `examples/bitwild`, whose bundle is `examples/bitwild/knowledge`; the
-repository has no root `knowledge/` directory. Run `wayfinder get
+root `knowledge/` directory is the repository's own bundle. Run `wayfinder get
 examples/bitwild` first, because validation reads the Profile from the lock and
 never fetches it.
 
@@ -119,14 +119,24 @@ Host contracts: [Claude](https://code.claude.com/docs/en/hooks#sessionstart),
 [Gemini](https://geminicli.com/docs/hooks/reference/#sessionstart). Grok's local
 user guide documents its passive hook output and startup `AGENTS.md` loading.
 
-`wayfinder setup --hooks` refreshes the search index after git pulls, checkouts
-and rebases that change the bundle. Each git hook runs
+Run `wayfinder setup --hooks` at the Git root to refresh the search index
+after pulls, branch changes, rebases and amendments that change the bundle.
+A nested setup leaves the parent repository's hooks path alone. For a custom
+layout with project-wide MCP, run `wayfinder setup` and index each bundle
+explicitly. Use `setup --hooks --bundle=manual` only to select `manual` for
+both Git hooks and MCP. Setup refuses unknown or edited hook scripts.
+`--force` applies only to the Wayfinder MCP entry. By default, each Git hook runs
 `wayfinder index knowledge --detach`, which returns at once and re-embeds only
 changed passages in the background. One background index runs per machine, for
-at most 30 minutes. Each clone enables the git hooks with
-`git config core.hooksPath .githooks`. Otherwise, search reports a stale index,
-and `wayfinder index knowledge` or the MCP `index` tool refreshes it;
-`wayfinder index knowledge --force` rebuilds an index from scratch.
+at most 30 minutes.
+
+In each clone, run `wayfinder setup --hooks` at the Git root once Git is
+available. Keep the same `--bundle` option if you specified one. If the clone
+already uses Git hooks, keep its hooks path and call the corresponding
+`.githooks/` scripts from the existing hooks. Without automatic refresh,
+search reports a stale index. Use `wayfinder index knowledge` or the MCP
+`index` tool to refresh it. Use `wayfinder index knowledge --force` to
+rebuild the index from scratch.
 Both setup flags may be combined: `wayfinder setup --session-hooks --hooks`.
 
 ## Install the Claude Code plugin
@@ -140,7 +150,11 @@ Install and verify the commands first. From the consuming project, in Claude Cod
 
 The plugin includes the author, adopt, assess, use-wayfinder and create-profile
 skill family and registers the Wayfinder MCP server. `/mcp` should list `wayfinder`. Its tools are `validate`,
-`index`, `search` and `graph`. By default it serves all configured project bundles.
+`index`, `search`, `graph` and `query`. By default it serves all configured project
+bundles. Query returns top-level rows or groups. [Query and protocol
+errors](queries.md#mcp-and-dart) depend on the negotiated MCP version.
+Validation may restore a locked Profile package from local Git without a fetch.
+Search accepts optional `statuses` and `includeCoverage` arguments.
 Set `WAYFINDER_KNOWLEDGE_DIR` only to restrict it to one explicit bundle, and
 `WAYFINDER_EXECUTABLE` when the executable
 is outside `PATH`.
@@ -167,7 +181,8 @@ independently in [okf#43](https://github.com/btwld/okf/issues/43).
 ## Upgrade and troubleshoot
 
 Run `wayfinder update` to install the newest release and refresh the skills and
-plugin; `wayfinder update --check` only reports. A Homebrew installation is told
+plugin. `wayfinder update --check` only reports the latest stable release.
+Use `--version` separately for an explicit installation. A Homebrew installation is told
 to reinstall with the script, and a Dart installation prints its upgrade command. Interactive commands mention a newer release
 at most once a day, using one GitHub Releases API request that sends no bundle
 content. It never runs for MCP, CI or non-terminal use; set

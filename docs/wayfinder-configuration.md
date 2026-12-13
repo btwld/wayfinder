@@ -73,6 +73,11 @@ lock intact. Other repositories keep their existing mirror
 and fetch-consent behavior. Package snapshots still support offline
 validation; `status` reports `hasMirror: false` when no mirror exists.
 
+Use [`wayfinder prune --dry-run`](../packages/wayfinder_cli/README.md#local-storage)
+to inspect mirror candidates without changing the cache. An old or missing
+source can leave the mirror as the only copy of a locked commit. A package
+snapshot can validate a bundle even when reinstalling its skill would fail.
+
 Passwordless SSH URLs such as `ssh://git@github.com/org/repo.git` and Git's
 SCP-style `git@github.com:org/repo.git` are supported. Do not put credentials
 in the source URL. Wayfinder runs Git without prompts or hooks, ignores
@@ -335,7 +340,7 @@ A format 2 package must be migrated through its own release process before
 this engine assesses it. Move the binding's source ref and any pinned parent
 refs to migrated revisions, then refresh and commit the lock and installed
 skills with `get` or `upgrade`. Merely running `upgrade` cannot advance an
-immutable old source ref. See the [format migration record](../ARCHITECTURE.md#profile-owned-directory-policy-adr-0029).
+immutable old source ref. See the [format migration record](../knowledge/profiles/express-rules-as-data.md#profile-owned-directory-policy).
 
 ## Sources and lockfile
 

@@ -13,8 +13,9 @@
 /// no Git and writes no source or coordination files. Import `knowledge.dart`
 /// separately for portable values and lifecycle interfaces.
 ///
-/// The resolver parses each Profile package on a short-lived isolate of its
-/// own, so a package whose rule tests stall fails rather than hangs.
+/// The resolver normally parses each Profile package on a short-lived
+/// isolate with a deadline. If spawning the isolate fails, parsing falls
+/// back to synchronous execution without that deadline.
 ///
 /// Given a project root, discovery and binding read nothing above it; the
 /// command opts into its search of the working directory's ancestors with

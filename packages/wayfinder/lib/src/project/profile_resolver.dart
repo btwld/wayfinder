@@ -385,7 +385,7 @@ final class ProfileRelockResult {
 /// What `get` would write, from [WayfinderProfileResolver.plan]. Planning
 /// fetches into the Profile cache when a ref must move but writes nothing
 /// in the project; [WayfinderProfileResolver.apply] writes it, and refuses
-/// when the configuration, lock or cache it read has changed since.
+/// changes to the configuration, lock, cache or planned skill operations.
 final class ProfileResolutionPlan {
   ProfileResolutionPlan._({
     required this.projectRoot,
@@ -402,11 +402,15 @@ final class ProfileResolutionPlan {
     required this.removedSkills,
     required this.skillDirectories,
     required String lockText,
+    required String dataDirectory,
+    required SkillPlan skillPlan,
     required String configurationSha256,
     required String? lockSha256,
     required Map<ProfileId, List<SkillFile>> pending,
     required Map<String, String> snapshots,
   }) : _lockText = lockText,
+       _dataDirectory = dataDirectory,
+       _skillPlan = skillPlan,
        _configurationSha256 = configurationSha256,
        _lockSha256 = lockSha256,
        _pending = pending,
@@ -439,7 +443,7 @@ final class ProfileResolutionPlan {
   final bool lockChanged;
 
   /// One per locked package that ships a skill, in id order; `written` is
-  /// whether applying replaces its directories. When the plan leaves skills
+  /// whether applying writes any directory. When the plan leaves skills
   /// alone ([includesSkills] is false), `written` is always false and says
   /// only that applying does not touch the skill, not that it is current:
   /// [skillDirectories] has each directory's state.
@@ -461,6 +465,8 @@ final class ProfileResolutionPlan {
   final List<ProfileSkillDirectory> skillDirectories;
 
   final String _lockText;
+  final String _dataDirectory;
+  final SkillPlan _skillPlan;
   final String _configurationSha256;
   final String? _lockSha256;
   final Map<ProfileId, List<SkillFile>> _pending;
@@ -590,12 +596,17 @@ final class WayfinderProfileResolver {
   /// only the lock for a plan that leaves skills alone. Holds the project's
   /// `get` lock and throws [ProfileResolutionBusyException]
   /// (`resolution-busy`) while another holder has it. Throws
-  /// `resolution-stale` when `wayfinder.json`, `wayfinder.lock` or a
-  /// package file the plan read in the cache has changed since [plan], and
-  /// [ProfileSkillDirectoriesException] when a skill directory it would
+  /// `resolution-stale` for a different data directory or when the
+  /// configuration, lock, cached packages or planned skill installations
+  /// and removals have changed since [plan]. Plan again after changes.
+  /// Throws [ProfileSkillDirectoriesException] when a skill directory it would
   /// replace is no longer Wayfinder's.
-  Future<ProfileResolutionResult> apply(ProfileResolutionPlan plan) =>
-      _withProjectLock(plan.projectRoot, () => _apply(plan));
+  Future<ProfileResolutionResult> apply(ProfileResolutionPlan plan) async {
+    if (p.normalize(dataDirectory.absolute.path) != plan._dataDirectory) {
+      throw _stale('The Profile data directory');
+    }
+    return _withProjectLock(plan.projectRoot, () => _apply(plan));
+  }
 
   /// `wayfinder get` and `upgrade`: [plan] then [apply] under one hold of
   /// the project's `get` lock. Converges: with the same configuration, lock
@@ -1364,28 +1375,23 @@ final class WayfinderProfileResolver {
     }
     final ids = shipped.keys.toList()
       ..sort((left, right) => left.value.compareTo(right.value));
-    final directories = {
-      for (final id in ids)
-        id: await ProfileSkills.inspect(projectRoot, packages[id]!.revision),
-    };
+    final skillPlan = await SkillPlan.inspect(projectRoot, [
+      for (final id in ids) packages[id]!.revision,
+    ], readOnly: !skills);
+    final directories = skillPlan.directories;
     // Refused in the order get has always named them: by binding, then by
     // chain, as the Profiles were reached.
-    final refused = [
-      for (final id in shipped.keys)
-        for (final directory in directories[id]!)
-          if (_refuses(directory)) directory,
-    ];
+    final refused = skillPlan.problems(shipped.keys);
     if (candidate != null) {
       candidate.skillProblems = List.unmodifiable(refused);
     } else if (skills && refused.isNotEmpty) {
       throw ProfileSkillDirectoriesException(refused);
     }
+    if (skills && refused.isEmpty) await skillPlan.captureChanges();
     final pending = <ProfileId, List<SkillFile>>{};
     for (final id in skills ? ids : const <ProfileId>[]) {
       final locked = packages[id]!;
-      if (directories[id]!.any(
-        (directory) => directory.installed != locked.revision,
-      )) {
+      if (skillPlan.changes(id).isNotEmpty) {
         throwIfCancelled(cancel);
         if (!skillMarkerFits(locked.revision)) {
           // Its marker would read back as no revision, so the skill would
@@ -1445,15 +1451,13 @@ final class WayfinderProfileResolver {
         for (final id in ids)
           MaterializedSkill(
             id: id,
-            directories: ProfileSkills.directories(id),
+            directories: List.unmodifiable(ProfileSkills.directories(id)),
             written: pending.containsKey(id),
           ),
       ]),
-      removedSkills: skills
-          ? List.unmodifiable(
-              await ProfileSkills.prunable(projectRoot, shipped.keys.toSet()),
-            )
-          : const [],
+      dataDirectory: p.normalize(dataDirectory.absolute.path),
+      skillPlan: skillPlan,
+      removedSkills: List.unmodifiable(skillPlan.removed),
       skillDirectories: List.unmodifiable([
         for (final id in ids) ...directories[id]!,
       ]),
@@ -1471,12 +1475,14 @@ final class WayfinderProfileResolver {
     );
   }
 
-  /// Writes [plan] once its inputs are unchanged. Without [prune], marked
-  /// skill directories of other Profiles and interrupted copies stay for
-  /// the next `get`. A plan that leaves skills alone writes only the lock.
+  /// Writes [plan] once its inputs are unchanged. Adoption has [prepared]
+  /// its targets by moving replacements aside and handles its own cleanup.
+  /// A plan that leaves skills alone writes only the lock.
   Future<ProfileResolutionResult> _apply(
     ProfileResolutionPlan plan, {
-    bool prune = true,
+    bool prepared = false,
+    void Function(Directory installed)? onInstalled,
+    void Function()? onLockWritten,
   }) async {
     final configFile = File(plan.configPath);
     final lockFile = File(plan.lockPath);
@@ -1485,31 +1491,49 @@ final class WayfinderProfileResolver {
         sha256.convert(configBytes).toString() != plan._configurationSha256) {
       throw _stale('wayfinder.json');
     }
-    final lockBytes = await _readBytes(lockFile);
-    if ((lockBytes == null ? null : sha256.convert(lockBytes).toString()) !=
-        plan._lockSha256) {
-      throw _stale('wayfinder.lock');
+    Future<void> checkLock() async {
+      final expected = plan._lockSha256;
+      final type = await FileSystemEntity.type(
+        lockFile.path,
+        followLinks: false,
+      );
+      if (expected == null) {
+        if (type != FileSystemEntityType.notFound) {
+          throw _stale('wayfinder.lock');
+        }
+      } else {
+        if (type != FileSystemEntityType.file) throw _stale('wayfinder.lock');
+        final bytes = await _readBytes(lockFile);
+        if (bytes == null || sha256.convert(bytes).toString() != expected) {
+          throw _stale('wayfinder.lock');
+        }
+      }
     }
+
+    await checkLock();
     await _checkSnapshots(plan);
     final projectRoot = plan.projectRoot;
-    final shipped = {for (final skill in plan.skills) skill.id};
     if (plan.includesSkills) {
-      await _checkSkillDirectories(projectRoot, [
-        for (final id in shipped) plan.packages[id]!.revision,
-      ]);
+      await plan._skillPlan.check(prepared: prepared);
     }
     if (plan.lockChanged) {
-      await _replace(lockFile, utf8.encode(plan._lockText));
+      await _replace(
+        lockFile,
+        utf8.encode(plan._lockText),
+        beforeRename: checkLock,
+      );
+      onLockWritten?.call();
     }
     for (final MapEntry(key: id, value: files) in plan._pending.entries) {
-      await ProfileSkills.write(
-        projectRoot,
+      await plan._skillPlan.install(
         plan.packages[id]!.revision,
         files,
+        prepared: prepared,
+        onInstalled: onInstalled,
       );
     }
-    final removed = prune && plan.includesSkills
-        ? await ProfileSkills.prune(projectRoot, shipped)
+    final removed = !prepared && plan.includesSkills
+        ? await plan._skillPlan.prune()
         : const <String>[];
     return ProfileResolutionResult(
       projectRoot: projectRoot,
@@ -1556,7 +1580,13 @@ final class WayfinderProfileResolver {
   /// entries are skipped. [dryRun] reports candidates without creating locks,
   /// writing metadata or deleting files. Package snapshots, symlink entries
   /// and unrecognized clone staging directories are always preserved.
-  /// Eviction can require fetching again to reinstall Profile skills.
+  /// Dry runs include a bounded estimate of logical file bytes. Eligibility
+  /// does not establish that another copy holds the locked Git objects.
+  /// Eviction can make Profile skill reinstallation impossible even online.
+  /// On POSIX, only dry runs interpret `file://localhost` as a local path
+  /// for missing-source checks. Collection reports an inspection error for
+  /// that check. Age and interrupted deletion rules are unchanged.
+  /// A later call without [dryRun] considers all then-eligible entries.
   Future<ProfileMirrorPruneResult> pruneMirrors({
     Duration unusedFor = const Duration(days: 30),
     bool dryRun = false,
@@ -1649,35 +1679,6 @@ final class WayfinderProfileResolver {
       await lock.release();
     }
   }
-
-  /// Throws [ProfileSkillDirectoriesException] when a skill of [revisions]
-  /// could not be installed safely: a skill root resolves outside the
-  /// project, or something occupies a skill directory without the marker
-  /// for its id.
-  static Future<void> _checkSkillDirectories(
-    String projectRoot,
-    Iterable<SkillRevision> revisions,
-  ) async {
-    final refused = [
-      for (final revision in revisions)
-        for (final directory in await ProfileSkills.inspect(
-          projectRoot,
-          revision,
-        ))
-          if (_refuses(directory)) directory,
-    ];
-    if (refused.isNotEmpty) throw ProfileSkillDirectoriesException(refused);
-  }
-
-  /// Whether `get` refuses to install a skill into [directory].
-  static bool _refuses(ProfileSkillDirectory directory) =>
-      switch (directory.state) {
-        ProfileSkillDirectoryState.unmarked ||
-        ProfileSkillDirectoryState.outside => true,
-        ProfileSkillDirectoryState.current ||
-        ProfileSkillDirectoryState.missing ||
-        ProfileSkillDirectoryState.stale => false,
-      };
 
   Future<void> _checkBundlePaths(
     WayfinderProjectConfig config,
@@ -2208,7 +2209,7 @@ final class WayfinderProfileResolver {
     for (var index = 0; index < segments.length; index++) {
       final listing = await _git(
         session,
-        ['ls-tree', '-z', tree],
+        ['ls-tree', '--full-tree', '-z', tree],
         workingDirectory: repository.path,
         borrowed: true,
       );
@@ -2356,7 +2357,7 @@ final class WayfinderProfileResolver {
         'Profile ${locked.id} skill $tree at ${locked.git} (${locked.commit})';
     final listing = await _git(
       session,
-      ['ls-tree', '-r', '-z', '${locked.commit}:$tree'],
+      ['ls-tree', '--full-tree', '-r', '-z', '${locked.commit}:$tree'],
       workingDirectory: repository.path,
       borrowed: borrowed,
     );
@@ -2605,12 +2606,17 @@ final class WayfinderProfileResolver {
 
   /// Replaces [file] with [bytes] through a temporary file beside it, so a
   /// failed write leaves it as it was.
-  static Future<void> _replace(File file, List<int> bytes) async {
+  static Future<void> _replace(
+    File file,
+    List<int> bytes, {
+    Future<void> Function()? beforeRename,
+  }) async {
     final temp = File(
       '${file.path}.tmp-$pid-${DateTime.now().microsecondsSinceEpoch}',
     );
     try {
       await temp.writeAsBytes(bytes, flush: true);
+      await beforeRename?.call();
       await temp.rename(file.path);
     } on Object {
       if (await temp.exists()) await temp.delete();
@@ -2650,9 +2656,23 @@ final class CandidateResolution {
   /// [ProfileSkillDirectoryState.outside]; apply throws for them.
   final List<ProfileSkillDirectory> skillProblems;
 
-  /// The files of each skill apply installs, by Profile id. Each lands in
-  /// every directory of `ProfileSkills.directories`, beside the marker.
+  /// The files each skill installs beside its marker at [skillTargets].
   Map<ProfileId, List<SkillFile>> get skillFiles => plan._pending;
+
+  /// Logical changed paths and their absolute physical destinations. Backup
+  /// and restore once per distinct destination, reporting both aliases.
+  Map<String, String> get skillTargets => plan._skillPlan.targets;
+
+  /// Check the preview under the project lock before moving backups aside.
+  Future<void> checkSkills() => plan._skillPlan.check();
+
+  /// Check the contents of one existing physical target just before backup.
+  Future<void> checkTarget(String physicalPath) =>
+      plan._skillPlan.checkTarget(physicalPath);
+
+  /// Whether a backup still contains the directory approved for replacement.
+  Future<bool> matchesBackup(String original, String backup) =>
+      plan._skillPlan.matchesBackup(original, backup);
 
   /// The `wayfinder.lock` text apply writes.
   String get lockText => plan._lockText;
@@ -2724,44 +2744,15 @@ Future<T> withProjectLock<T>(
 /// interrupted copies wait for the next `get`.
 Future<ProfileResolutionResult> applyCandidateResolution(
   WayfinderProfileResolver resolver,
-  CandidateResolution resolution,
-) => resolver._apply(resolution.plan, prune: false);
-
-/// The commit at the default branch (`HEAD`) of the Profile source [git],
-/// as resolving it from [projectRoot] reaches it. Clones the source into the
-/// cache when it is missing and refreshes it otherwise, as [allowFetch]
-/// allows, unless [offline], which reads a cached mirror as it is and
-/// throws [ProfileFetchRequiredException] without one. A same-repository local
-/// source instead reads its worktree's committed HEAD without fetching or
-/// mutating it; unavailable objects may use an existing mirror.
-Future<({String commit, List<ProfileFetch> fetches})> resolveDefaultBranch(
-  WayfinderProfileResolver resolver, {
-  required String projectRoot,
-  required String git,
-  bool offline = false,
-  ProfileFetchPolicy? allowFetch,
-  WayfinderCancellation? cancel,
-}) async {
-  final session = _Session(
-    projectRoot: projectRoot,
-    upgrade: false,
-    previous: null,
-    cancel: cancel,
-    offline: offline,
-    allowFetch: allowFetch,
-  );
-  final source = WayfinderProfileSource(git: git, ref: 'HEAD', path: '.');
-  final commit = await resolver._withSource(
-    source,
-    session,
-    (_, commit, _) async => commit,
-    defaultBranch: true,
-  );
-  return (
-    commit: commit,
-    fetches: List<ProfileFetch>.unmodifiable(session.fetches),
-  );
-}
+  CandidateResolution resolution, {
+  void Function(Directory installed)? onInstalled,
+  void Function()? onLockWritten,
+}) => resolver._apply(
+  resolution.plan,
+  prepared: true,
+  onInstalled: onInstalled,
+  onLockWritten: onLockWritten,
+);
 
 /// A Profile source as [resolveSourcePackage] resolved it: the package at
 /// [path] of [git] at [ref], read at [commit], declaring [id].

@@ -254,8 +254,9 @@ Future<void> main() async {
   `config-missing` rather than binding the outer project's configuration.
 - `WayfinderProfileResolver` resolves Git Profile sources. `plan` may fetch
   into the cache but writes nothing in the project; `apply` writes the lock and
-  Profile skills, and refuses a plan whose configuration, lock or cache changed
-  since; `resolve` is both. `select` reads the lock and the cache for
+  Profile skills. Apply must use the same data directory and rechecks the
+  configuration, lock, cache and reviewed skill changes. Replan after
+  `resolution-stale`. `resolve` performs both steps. `select` reads the lock and the cache for
   validation and never runs Git. `validateWithProfileSources` selects and
   validates; on a cache Wayfinder 0.2 wrote, it first copies the missing
   package files out of the cached mirrors with `restoreCachedPackages`,
@@ -272,8 +273,9 @@ Future<void> main() async {
   It skips held locks and returns candidates, removals, busy paths and errors.
   Legacy mirrors get an observation grace period; bookkeeping is best-effort.
   `dryRun: true` writes nothing. Package snapshots, symlinks and unknown staging
-  directories survive; lookup failures preserve entries. Reinstalling skills
-  after eviction may require fetching.
+  directories survive. Lookup failures preserve entries. Reinstalling a skill
+  may require a fetch and can fail if eviction removed the only copy of the
+  locked commit.
 - `status(root)` says, offline and without Git, where each binding's Profile
   stands as `select` would find it: a `ProfileBindingState` (`resolved`,
   `lock-missing`, `lock-stale`, `cache-missing`, `package-invalid`,
@@ -450,7 +452,7 @@ directories, a locked-only plan with skills, which now fetches nothing,
 installs them.
 
 Run all okf bundle I/O of a process on one isolate: okf's bundle lock does
-not exclude isolates. [ADR-0018](../../docs/adr/0018-embeddable-libraries.md)
+not exclude isolates. [Expose embeddable libraries and leave resources to the host](../../knowledge/architecture/expose-embeddable-libraries.md)
 records these decisions.
 
 `WayfinderProjectConfig.toJson`, `WayfinderConfigEncoder` and
@@ -481,7 +483,7 @@ await resolver.relock(
 
 ## Host operating boundaries
 
-The [decision log](../../ARCHITECTURE.md#embeddable-libraries-and-host-ownership-adr-0018-adr-0023)
+[Expose embeddable libraries and leave resources to the host](../../knowledge/architecture/expose-embeddable-libraries.md)
 records the library boundary; hosts must also observe these operating constraints:
 
 - Run all okf bundle I/O in one process on one isolate: validate, graph, reads,
@@ -631,7 +633,7 @@ and `assessment-failed` when the assessment stops on an error.
 `KnowledgeAdoption` takes the same assessor. Run every other step on the
 isolate that does the process's other okf bundle I/O. A commit leaves okf's
 `.okf.lock` in the bundle, as `validate --fix` does; ignore it in Git.
-[ADR-0019](../../docs/adr/0019-profile-aware-writes.md) records these
+[Write through one path with a delta gate](../../knowledge/authoring/write-through-a-delta-gate.md) records these
 decisions.
 
 For the command and MCP server, install **wayfinder_cli**:
@@ -718,12 +720,16 @@ Future<void> main() async {
 - `apply` writes `wayfinder.json`, `wayfinder.lock`, the seeded bundle
   (`index.md`, `log.md` and any seed concepts the host passes), the Profile
   skills and, unless the request says otherwise or `.gitignore` already lists
-  it, a `knowledge/.okf.lock` line in `.gitignore`, then runs `hostStep`. It
+  it, a `<bundle>/.okf.lock` line in `.gitignore`, then runs `hostStep`. It
   refuses a plan with conflicts or whose inputs changed, before writing. It
   holds the project's `get` lock throughout, so a `get` already running stops
   it with `resolution-busy` before anything is written. It undoes earlier
   steps when one fails or `cancel` fires, and reports a failed undo as
-  `undo-failed`; rollback failure can leave partial writes. It then releases
+  `undo-failed`. Cleanup preserves changed files, unexpected children and
+  the OKF lock. Inspect reported paths and surviving backups before retrying.
+  Independent editors do not participate in the project lock. File checks
+  and native replacement are separate operations, so concurrent changes
+  can still leave partial writes. It then releases
   the project lock and validates: `PASS` completes adoption. A validation that cannot run,
   such as one the assessor stops, fails only the `validate` step, with its
   `code`, and undoes nothing.
@@ -762,7 +768,7 @@ Future<void> main() async {
   nothing.
 - `KnowledgeSeeds` holds the generic seed text.
 
-[ADR-0020](../../docs/adr/0020-programmatic-adoption.md) records these
+[Adopt by plan, then apply](../../knowledge/authoring/adopt-by-plan-then-apply.md) records these
 decisions.
 
 ## Structured knowledge queries

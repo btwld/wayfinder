@@ -28,6 +28,24 @@ void main() {
       expect(await store.verify(bundle), isA<KnowledgeIndexCurrent>());
       final actual = await store.searchBundle(bundle, 'password recovery');
       expect(actual.toJson()..remove('elapsedMs'), expected);
+
+      // The published record already names its source. A metadata-only
+      // refresh imports its hashes without re-embedding or rewriting it.
+      final old = currentGeneration(indexed.index);
+      final before = await treeBytes(old);
+      final file = File(p.join(bundle.root, 'recovery.md'));
+      await file.writeAsString(
+        (await file.readAsString()).replaceFirst(
+          'status: stable',
+          'status: draft',
+        ),
+      );
+      final refresh = await store.index(bundle);
+      expect(refresh.current, isFalse);
+      expect(refresh.embeddedChunks, 0);
+      expect(currentGeneration(indexed.index).path, isNot(old.path));
+      expect(await treeBytes(old), before);
+      expect(await store.verify(bundle), isA<KnowledgeIndexCurrent>());
     },
   );
 

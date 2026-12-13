@@ -969,38 +969,39 @@ void main() {
   });
 
   test('a step whose undo fails is reported undo-failed', () async {
-    if (Platform.isWindows) return;
-    final plan = await adoption.plan(bitwild());
-    final failure = await applyFailure(
-      plan,
-      hostStep: () async {
-        // The seeded files can no longer be removed.
-        await chmod('555', bundle());
-        throw StateError('The host failed.');
-      },
-    );
-    await chmod('755', bundle());
-    if (failure.steps.any(
-      (step) => step.outcome == AdoptionStepOutcome.undoFailed,
-    )) {
-      expect(failure.steps.map((step) => (step.step, step.outcome)), [
-        (AdoptionStep.check, AdoptionStepOutcome.done),
-        (AdoptionStep.bundle, AdoptionStepOutcome.undoFailed),
-        (AdoptionStep.configuration, AdoptionStepOutcome.undone),
-        (AdoptionStep.profile, AdoptionStepOutcome.undone),
-        (AdoptionStep.gitignore, AdoptionStepOutcome.undone),
-        (AdoptionStep.host, AdoptionStepOutcome.failed),
-      ]);
-      expect(failure.message, contains('Undoing the adoption also failed'));
-      expect(await Directory(bundle()).exists(), isTrue);
-      expect(
-        await File(p.join(project.path, 'wayfinder.json')).exists(),
-        isFalse,
-      );
-    } else {
+    if (!await deletionDeniedInReadOnlyDirectory(temp)) {
       markTestSkipped('This user deletes files in a read-only directory.');
+      return;
     }
-  });
+    final plan = await adoption.plan(bitwild());
+    late KnowledgeAdoptionException failure;
+    try {
+      failure = await applyFailure(
+        plan,
+        hostStep: () async {
+          // The seeded files can no longer be removed.
+          await chmod('555', bundle());
+          throw StateError('The host failed.');
+        },
+      );
+    } finally {
+      await chmod('755', bundle());
+    }
+    expect(failure.steps.map((step) => (step.step, step.outcome)), [
+      (AdoptionStep.check, AdoptionStepOutcome.done),
+      (AdoptionStep.bundle, AdoptionStepOutcome.undoFailed),
+      (AdoptionStep.configuration, AdoptionStepOutcome.undone),
+      (AdoptionStep.profile, AdoptionStepOutcome.undone),
+      (AdoptionStep.gitignore, AdoptionStepOutcome.undone),
+      (AdoptionStep.host, AdoptionStepOutcome.failed),
+    ]);
+    expect(failure.message, contains('Undoing the adoption also failed'));
+    expect(await Directory(bundle()).exists(), isTrue);
+    expect(
+      await File(p.join(project.path, 'wayfinder.json')).exists(),
+      isFalse,
+    );
+  }, skip: Platform.isWindows ? 'chmod is POSIX' : false);
 
   test('cancelling stops apply before its next step and undoes the earlier '
       'ones', () async {
@@ -1046,7 +1047,6 @@ void main() {
   test(
     'a project that cannot be read fails the plan as adoption-failed',
     () async {
-      if (Platform.isWindows) return;
       final gitignore = File(p.join(project.path, '.gitignore'));
       await gitignore.writeAsString('build/\n');
       await chmod('000', gitignore.path);
@@ -1069,6 +1069,7 @@ void main() {
         ),
       );
     },
+    skip: Platform.isWindows ? 'chmod is POSIX' : false,
   );
 
   test('a bundle that holds only okf\'s lock file is seeded, keeping the '
@@ -1159,6 +1160,34 @@ void main() {
         reason: text,
       );
     }
+  });
+
+  test('an explicit lock rule follows a wildcard negation only once', () async {
+    final gitignore = File(p.join(project.path, '.gitignore'));
+    const rules = '.okf.lock\n!knowledge/*\n';
+    await gitignore.writeAsString(rules);
+    Future<int> checkIgnore() async => (await Process.run('git', [
+      'check-ignore',
+      '-q',
+      'knowledge/.okf.lock',
+    ], workingDirectory: project.path)).exitCode;
+    expect(await checkIgnore(), 1);
+    final plan = await adoption.plan(bitwild());
+    await adoption.apply(plan);
+    expect(await checkIgnore(), 0);
+    expect(await gitignore.readAsString(), '${rules}knowledge/.okf.lock\n');
+    // Leave just the resulting rules as the input to a fresh adoption.
+    final fresh = await emptyRepository(await temp.createTemp('repeat-'));
+    final copy = await gitignore.copy(p.join(fresh.path, '.gitignore'));
+    final repeat = await adoption.plan(
+      AdoptionRequest(projectRoot: fresh.path, source: bitwild().source),
+    );
+    expect(
+      repeat.files.where((file) => file.kind == AdoptionFileKind.gitignore),
+      isEmpty,
+    );
+    expect((await adoption.apply(repeat)).complete, isTrue);
+    expect(await copy.readAsBytes(), await gitignore.readAsBytes());
   });
 
   test('ignoreOkfLock false leaves .gitignore unwritten', () async {
@@ -1361,9 +1390,4 @@ final class _CancelWhen implements WayfinderCancellation {
 
   @override
   Future<void> get whenCancelled => Completer<void>().future;
-}
-
-Future<void> chmod(String mode, String path) async {
-  final result = await Process.run('chmod', [mode, path]);
-  if (result.exitCode != 0) throw StateError('chmod failed: ${result.stderr}');
 }

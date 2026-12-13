@@ -84,11 +84,12 @@ Every migration carries these three, whatever the project:
    already frozen ([structure.md](structure.md#ids-and-paths)). Never
    renumber during a migration. That is when renumbering is most tempting
    and does the most damage.
-3. **Supersession is preserved, not deleted.** Superseded material migrates
-   as `deprecated` concepts with a `superseded-by` relationship, so the
-   history stays inspectable ([structure.md](structure.md#retirement)). A
-   migration that drops what was replaced destroys the record of how
-   understanding moved.
+3. **Preserve decision history.** Bitwild normally uses `deprecated` and
+   `superseded-by` ([retirement](structure.md#retirement)). If the selected
+   child Profile requires one living decision per subject and forbids those
+   fields, update that decision in place. Keep its ID and record the
+   rejected alternative and rationale where the child Profile directs.
+   Check the whole chain before moving material.
 
 ## Inventory, then fix only what is mechanical
 

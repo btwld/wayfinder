@@ -1,5 +1,17 @@
 # 0.5.0-beta.2 (unreleased)
 
+- Refuse unmanaged hook replacements before setup writes. Preserve custom
+  handlers, respect existing Git hook routing and refresh the correct
+  changes after amend. `--force` affects only the MCP server entry.
+- Report machine-readable validation and query usage errors. Combining
+  `update --check` with an explicit version now returns exit 2.
+- MCP search accepts optional `statuses` and `includeCoverage`. Default
+  Markdown is unchanged. Strict project JSON consumers should allow
+  `relationship` on typed context links.
+- Add `wayfinder prune --dry-run [--output text|json]` to inspect Profile
+  mirrors and clone staging offline. The command requires a dry run, skips
+  update notices and leaves all entries in place.
+
 - Search context can follow a document's best passage with its second-best
   one when the two score within 0.03, so a path can appear twice in
   `context`; Markdown output shows a matched document's second passage under
@@ -37,7 +49,7 @@
   non-command handlers are preserved.
 - Correct the model lookup order in the ADR record to match the implementation,
   tests and user documentation; no lookup behavior changes. See the
-  model-lookup correction in [the decision log](../../ARCHITECTURE.md).
+  model-lookup correction in [the decision log](https://github.com/btwld/wayfinder/blob/be8b909cb15ba794544f0803aac975ae48e060bf/ARCHITECTURE.md#immutable-plain-file-index-generations-adr-0022-adr-0026).
 - The Windows public-install verifier restores the user's registry PATH after
   its temporary install, including when verification fails.
 - Requires `wayfinder` and `wayfinder_embeddings` `^0.5.0-beta.1`.

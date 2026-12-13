@@ -2,12 +2,14 @@ import 'dart:async';
 import 'package:test/test.dart';
 import 'package:wayfinder/knowledge.dart';
 
+import 'reader_test.dart' show fixture;
+
 void main() {
   test(
     'failed capture after close reports authoritative closed state',
     () async {
       final capture = Completer<KnowledgeCapture>();
-      final project = _ControlledProject(capture.future);
+      final project = _ControlledProject(() => capture.future);
       final refresh = project.refresh();
       final assertion = expectLater(
         refresh,
@@ -29,7 +31,7 @@ void main() {
     'failed capture after revoke reports authoritative denied state',
     () async {
       final capture = Completer<KnowledgeCapture>();
-      final project = _ControlledProject(capture.future);
+      final project = _ControlledProject(() => capture.future);
       final refresh = project.refresh();
       final assertion = expectLater(
         refresh,
@@ -51,18 +53,24 @@ void main() {
     'capture failure while open preserves the original error and permits retry',
     () async {
       final capture = Completer<KnowledgeCapture>();
-      final project = _ControlledProject(capture.future);
+      var attempts = 0;
+      final project = _ControlledProject(
+        () =>
+            ++attempts == 1 ? capture.future : Future.value(fixture('retried')),
+      );
       final failure = StateError('source failure');
       final assertion = expectLater(project.refresh(), throwsA(same(failure)));
       capture.completeError(failure);
       await assertion;
-      await expectLater(project.refresh(), throwsA(same(failure)));
+      final lease = await project.refresh();
+      expect(attempts, 2);
+      expect((await lease.read(lease.files.first.handle)).text, 'retried');
       await project.close();
     },
   );
 }
 
 final class _ControlledProject extends CapturedKnowledgeProject {
-  _ControlledProject(Future<KnowledgeCapture> result)
-    : super('test', capture: () => result);
+  _ControlledProject(Future<KnowledgeCapture> Function() capture)
+    : super('test', capture: capture);
 }

@@ -21,10 +21,41 @@ enum ProfileMirrorPruneReason {
 
 /// One eligible mirror or owned clone staging directory.
 final class ProfileMirrorPruneEntry {
-  const ProfileMirrorPruneEntry({required this.path, required this.reason});
+  const ProfileMirrorPruneEntry({
+    required this.path,
+    required this.reason,
+    this.locked = false,
+    this.pendingDeletion = false,
+    this.lastUsed,
+    this.observedAt,
+    this.createdAt,
+    this.estimatedLogicalBytes,
+  });
 
   final String path;
   final ProfileMirrorPruneReason reason;
+
+  /// False for a provisional inspection without an existing sibling lock.
+  final bool locked;
+
+  /// The reason came from an earlier deletion attempt. It need not still
+  /// hold for a fresh decision, even if a recent use is recorded.
+  final bool pendingDeletion;
+
+  /// Recorded times only. A first dry run never starts a legacy grace period.
+  final DateTime? lastUsed;
+  final DateTime? observedAt;
+  final DateTime? createdAt;
+
+  /// A legacy mirror without any recorded use or observation.
+  bool get firstObservation =>
+      reason != ProfileMirrorPruneReason.abandonedTemporary &&
+      lastUsed == null &&
+      observedAt == null;
+
+  /// Dry-run sum of regular file lengths, excluding links and siblings.
+  /// Null if unavailable or over budget. Shared bytes may free less space.
+  final int? estimatedLogicalBytes;
 }
 
 /// A cache entry whose inspection or deletion failed. Other entries proceed.
@@ -160,7 +191,13 @@ final class ProfileMirrorCache {
             }
             held = await WayfinderFileLock.tryExclusive(lock, create: !dryRun);
             if (held == null &&
-                (!dryRun || lockType != FileSystemEntityType.notFound)) {
+                (!dryRun ||
+                    lockType != FileSystemEntityType.notFound ||
+                    await FileSystemEntity.type(
+                          lock.path,
+                          followLinks: false,
+                        ) !=
+                        FileSystemEntityType.notFound)) {
               busy.add(entry.path);
               continue;
             }
@@ -172,10 +209,11 @@ final class ProfileMirrorCache {
             }
             final record = await _read(_metadata(entry));
             final ProfileMirrorPruneReason? reason;
+            DateTime? created;
             Map<String, Object?>? mirrorRecord;
             if (temporary != null) {
               if (record == null) continue;
-              final created = _time(record['created_at']);
+              created = _time(record['created_at']);
               if (record['version'] != 1 ||
                   record['mirror'] != temporary[1] ||
                   created == null ||
@@ -195,6 +233,7 @@ final class ProfileMirrorCache {
                 now,
                 unusedFor,
                 firstObservation: record == null,
+                dryRun: dryRun,
               );
               if (!dryRun && record == null) {
                 await _write(_metadata(entry), mirrorRecord);
@@ -204,6 +243,14 @@ final class ProfileMirrorCache {
             final candidate = ProfileMirrorPruneEntry(
               path: entry.path,
               reason: reason,
+              locked: held != null,
+              pendingDeletion: mirrorRecord?['deleting'] is String,
+              lastUsed: _time(record?['last_used']),
+              observedAt: _time(record?['observed_at']),
+              createdAt: created,
+              estimatedLogicalBytes: dryRun
+                  ? await _estimateBytes(entry)
+                  : null,
             );
             candidates.add(candidate);
             if (dryRun) continue;
@@ -246,7 +293,38 @@ final class ProfileMirrorCache {
     );
   }
 
+  // Keep the estimate inside the inspection. A large loose-object store
+  // must not hold a planner's lock for an unbounded walk.
+  static Future<int?> _estimateBytes(Directory directory) async {
+    var bytes = 0;
+    var remaining = 10000;
+    final watch = Stopwatch()..start();
+    try {
+      await for (final entry in directory.list(
+        recursive: true,
+        followLinks: false,
+      )) {
+        if (--remaining < 0 || watch.elapsed >= const Duration(seconds: 1)) {
+          return null;
+        }
+        if (entry is File) bytes += await entry.length();
+      }
+      return bytes;
+    } on FileSystemException {
+      return null;
+    }
+  }
+
   Future<Map<String, Object?>> _observe(Directory mirror, DateTime now) async {
+    // Managed mirrors are standalone bare repositories. Even --local can
+    // read another directory's config through a link or a commondir file.
+    Future<FileSystemEntityType> type(String name) =>
+        FileSystemEntity.type(p.join(mirror.path, name), followLinks: false);
+    if (await type('config') != FileSystemEntityType.file ||
+        await type('commondir') != FileSystemEntityType.notFound ||
+        await type('config.worktree') == FileSystemEntityType.link) {
+      throw const FormatException('Cannot establish standalone mirror config');
+    }
     // Config lookup only: never contact origin, and do not read global config
     // or expand includes while discovering a legacy entry's source. Pin the
     // Git directory so an invalid entry cannot discover an enclosing repo.
@@ -277,6 +355,7 @@ final class ProfileMirrorCache {
     DateTime now,
     Duration unusedFor, {
     required bool firstObservation,
+    required bool dryRun,
   }) async {
     final location = record['location'];
     final used = _time(record['last_used']);
@@ -299,7 +378,7 @@ final class ProfileMirrorCache {
     if (!firstObservation && now.difference(used ?? observed!) >= unusedFor) {
       return ProfileMirrorPruneReason.unused;
     }
-    final local = _localPath(location);
+    final local = _localPath(location, dryRun: dryRun);
     return local != null && await _demonstrablyMissing(local)
         ? ProfileMirrorPruneReason.missingSource
         : null;
@@ -308,7 +387,7 @@ final class ProfileMirrorCache {
   static DateTime? _time(Object? value) =>
       value is String ? DateTime.tryParse(value)?.toUtc() : null;
 
-  static String? _localPath(String location) {
+  static String? _localPath(String location, {required bool dryRun}) {
     // A foreign drive or UNC path cannot be probed on POSIX. In particular,
     // do not reinterpret a Windows drive as a URI scheme or a relative path.
     if (p.windows.isAbsolute(location) &&
@@ -316,12 +395,23 @@ final class ProfileMirrorCache {
       return Platform.isWindows ? location : null;
     }
     if (p.isAbsolute(location)) return location;
-    final uri = Uri.tryParse(location);
+    var uri = Uri.tryParse(location);
     if (uri == null || uri.scheme != 'file') return null;
-    if (uri.host.isNotEmpty && uri.host != 'localhost' && !Platform.isWindows) {
-      return null;
+    if (!Platform.isWindows && uri.host.isNotEmpty) {
+      if (uri.authority != 'localhost') return null;
+      // Preview can inspect localhost. Do not authorize deletion on a
+      // missing-source check that the explicit collector never supported.
+      if (!dryRun) {
+        throw const FormatException('Cannot verify localhost mirror source');
+      }
+      uri = uri.replace(host: '');
     }
-    return uri.toFilePath(windows: Platform.isWindows);
+    try {
+      return uri.toFilePath(windows: Platform.isWindows);
+    } on UnsupportedError {
+      // Report only this mirror without exposing the origin in the error.
+      throw const FormatException('Unsupported mirror source file URI');
+    }
   }
 
   /// exists/type can return false/notFound for permission errors too. Only

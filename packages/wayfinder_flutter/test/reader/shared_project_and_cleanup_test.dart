@@ -48,6 +48,61 @@ void main() {
     },
   );
 
+  for (final fails in [false, true]) {
+    test(
+      'close from a listener drains acquisition and late release (failure: $fails)',
+      () async {
+        final acquired = Completer<KnowledgeProjectSnapshot>();
+        final released = Completer<void>();
+        final memory = MemoryKnowledgeProject(
+          id: 'memory',
+          capture: readerFixture(),
+        );
+        final failure = StateError('late release failed');
+        final lease = _ControlledSnapshot(
+          await memory.refresh(),
+          releaseGate: released,
+          releaseFailure: fails ? failure : null,
+        );
+        final project = _QueuedProject([acquired.future]);
+        final controller = KnowledgeReaderController(project: project);
+        var settled = false;
+        Object? closeError;
+        late Future<void> closing;
+        controller.addListener(() {
+          if (!controller.refreshing) return;
+          closing = controller.close().then<void>(
+            (_) {
+              settled = true;
+            },
+            onError: (Object error, StackTrace _) {
+              settled = true;
+              closeError = error;
+            },
+          );
+        });
+        final pending = controller.refresh();
+        await Future<void>.delayed(Duration.zero);
+        final closedBeforeAcquisition = settled;
+        acquired.complete(lease);
+        await Future<void>.delayed(Duration.zero);
+        final closedBeforeRelease = settled;
+        released.complete();
+        await pending;
+        await closing;
+        expect(closedBeforeAcquisition, isFalse);
+        expect(closedBeforeRelease, isFalse);
+        expect(lease.releaseCalls, 1);
+        expect(closeError, fails ? same(failure) : isNull);
+        expect(controller.snapshot, isNull);
+        expect(project.closeCalls, 0);
+        controller.dispose();
+        await project.close();
+        await memory.close();
+      },
+    );
+  }
+
   test(
     'retired release errors are observed immediately and surfaced by close',
     () async {
@@ -188,7 +243,7 @@ final class _CapturingProject extends CapturedKnowledgeProject {
 final class _QueuedProject implements KnowledgeProject {
   _QueuedProject(this.snapshots, {StreamController<void>? events})
     : events = events ?? StreamController<void>.broadcast(sync: true);
-  final List<KnowledgeProjectSnapshot> snapshots;
+  final List<FutureOr<KnowledgeProjectSnapshot>> snapshots;
   final StreamController<void> events;
   var calls = 0;
   var closeCalls = 0;
@@ -212,11 +267,13 @@ final class _ControlledSnapshot implements KnowledgeProjectSnapshot {
     this.delegate, {
     this.releaseFailure,
     this.releaseStack,
+    this.releaseGate,
     this.readGate,
   });
   final KnowledgeProjectSnapshot delegate;
   final Object? releaseFailure;
   final StackTrace? releaseStack;
+  final Completer<void>? releaseGate;
   final Completer<KnowledgeSourceBytes>? readGate;
   var releaseCalls = 0;
   Future<void>? _release;
@@ -239,6 +296,7 @@ final class _ControlledSnapshot implements KnowledgeProjectSnapshot {
   @override
   Future<void> release() => _release ??= () async {
     releaseCalls++;
+    await releaseGate?.future;
     await delegate.release();
     if (releaseFailure case final failure?) {
       if (releaseStack case final stack?) {

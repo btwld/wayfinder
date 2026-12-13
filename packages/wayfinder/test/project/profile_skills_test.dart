@@ -118,6 +118,38 @@ void main() {
     expect(again.skills.single.written, isFalse);
   });
 
+  for (final missing in [true, false]) {
+    test('repair only the ${missing ? 'missing' : 'stale'} root', () async {
+      await resolver.resolve(project.path);
+      final current = File(p.join(project.path, _claude, 'SKILL.md'));
+      await current.setLastModified(DateTime.utc(2023));
+      final before = await current.lastModified();
+      if (missing) {
+        await Directory(p.join(project.path, _agents)).delete(recursive: true);
+      } else {
+        await File(
+          p.join(project.path, _agents, ProfileSkills.marker),
+        ).writeAsString(marker('a' * 40));
+      }
+      final result = await resolver.resolve(project.path);
+      expect(result.skills.single.written, isTrue);
+      expect(await installed(_agents), await installed(_claude));
+      expect(await current.lastModified(), before);
+    });
+  }
+
+  test('explicit write still replaces current copies', () async {
+    final result = await resolver.resolve(project.path);
+    await ProfileSkills.write(
+      project.path,
+      result.packages.values.single.revision,
+      [(path: 'SKILL.md', bytes: utf8.encode('explicit'), executable: false)],
+    );
+    for (final path in [_claude, _agents]) {
+      expect((await installed(path))['SKILL.md'], 'explicit');
+    }
+  });
+
   for (final missingMirror in [true, false]) {
     test(
       'managed skill reads never ${missingMirror ? 'clone a missing mirror' : 'refresh a missing commit'}',
@@ -289,6 +321,104 @@ void main() {
         isFalse,
       );
     });
+  }
+
+  test('a link to a valid marker does not authorize replacement', () async {
+    final plan = await resolver.plan(project.path);
+    final target = Directory(p.join(project.path, _agents));
+    await target.create(recursive: true);
+    final mine = await File(
+      p.join(target.path, 'SKILL.md'),
+    ).writeAsString('mine');
+    final external = await File(
+      p.join(temp.path, 'marker'),
+    ).writeAsString(marker('a' * 40));
+    final link = await Link(
+      p.join(target.path, ProfileSkills.marker),
+    ).create(external.path);
+    await expectLater(
+      resolver.apply(plan),
+      throwsA(isA<ProfileSkillDirectoriesException>()),
+    );
+    expect(await File(plan.lockPath).exists(), isFalse);
+    expect(await link.target(), external.path);
+    expect(await mine.readAsString(), 'mine');
+  }, skip: Platform.isWindows ? 'needs symbolic links' : false);
+
+  test('a stale copy edited during staging survives replacement', () async {
+    await resolver.resolve(project.path);
+    final target = File(p.join(project.path, _agents, 'SKILL.md'));
+    await File(
+      p.join(target.parent.path, ProfileSkills.marker),
+    ).writeAsString(marker('f' * 40));
+    final plan = await resolver.plan(project.path);
+    final edit = _OnFirstPath(
+      (path) => p.basename(path).startsWith('.acme-notes.staged-'),
+      () => target.writeAsStringSync('my edit'),
+      directories: true,
+    );
+    await expectLater(
+      IOOverrides.runWithIOOverrides(() => resolver.apply(plan), edit),
+      throwsA(
+        isA<WayfinderException>().having(
+          (error) => error.code,
+          'code',
+          'resolution-stale',
+        ),
+      ),
+    );
+    expect(edit.fired, isTrue);
+    expect(await target.readAsString(), 'my edit');
+  });
+
+  for (final planned in [true, false]) {
+    test(
+      'a retirement ${planned ? 'edited' : 'added'} during install is preserved',
+      () async {
+        final retired = Directory(
+          p.join(project.path, '.agents/skills/retired'),
+        );
+        final ownership = File(p.join(retired.path, ProfileSkills.marker));
+        final text = ProfileSkills.markerText((
+          id: ProfileId.parse('retired'),
+          release: '1',
+          commit: 'b' * 40,
+        ));
+        if (planned) {
+          await retired.create(recursive: true);
+          await ownership.writeAsString(text);
+        }
+        final plan = await resolver.plan(project.path);
+        final edit = _OnFirstPath(
+          (path) => p.basename(path).startsWith('.acme-notes.staged-'),
+          () {
+            retired.createSync(recursive: true);
+            ownership.writeAsStringSync(planned ? 'mine' : text);
+          },
+          directories: true,
+        );
+        final apply = IOOverrides.runWithIOOverrides(
+          () => resolver.apply(plan),
+          edit,
+        );
+        if (planned) {
+          await expectLater(
+            apply,
+            throwsA(
+              isA<WayfinderException>().having(
+                (error) => error.code,
+                'code',
+                'resolution-stale',
+              ),
+            ),
+          );
+        } else {
+          expect((await apply).removedSkills, isEmpty);
+        }
+        expect(edit.fired, isTrue);
+        expect(await ownership.readAsString(), planned ? 'mine' : text);
+      },
+    );
   }
 
   test('upgrade replaces the skill with the new commit', () async {
@@ -1170,6 +1300,29 @@ void main() {
     void retarget() => Link(
       p.join(project.path, '.agents/skills'),
     ).updateSync(p.join(other.path, '.agents/skills'));
+
+    test(
+      'two logical roots can share one installation and retirement',
+      () async {
+        await Directory(p.join(project.path, '.claude')).create();
+        await Link(p.join(project.path, '.claude/skills')).create(shared.path);
+        final retired = await marked(
+          Directory(p.join(shared.path, 'retired-profile')),
+          'retired-profile',
+        );
+        final plan = await resolver.plan(project.path);
+        expect(plan.removedSkills, [
+          '.claude/skills/retired-profile',
+          '.agents/skills/retired-profile',
+        ]);
+        final result = await resolver.apply(plan);
+        expect(result.removedSkills, plan.removedSkills);
+        expect(result.skills.single.directories, [_claude, _agents]);
+        expect(await retired.exists(), isFalse);
+        expect(await installed(_agents), await installed(_claude));
+        expect((await resolver.resolve(project.path)).reused, isTrue);
+      },
+    );
 
     test('get installs and prunes there', () async {
       final retired = await marked(

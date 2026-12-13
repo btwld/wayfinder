@@ -19,8 +19,9 @@ unpublished; 0.2 replaces the provisional 0.1 backend/search signatures.
 
 ## The knowledge graph
 
-`layOutKnowledgeGraph` turns a `KnowledgeGraph` into a `KnowledgeGraphScene`, laying
-out a large graph on another isolate. `KnowledgeGraphCanvas` draws the scene, with
+`layOutKnowledgeGraph` turns a `KnowledgeGraph` into a `KnowledgeGraphScene`.
+Large graphs use a separate isolate on native platforms. On the web, layout
+runs on the current event loop. `KnowledgeGraphCanvas` draws the scene, with
 pan, zoom, hover cards and a legend.
 
 ```dart
@@ -51,7 +52,7 @@ canvas's label cache. A changed layout refits and fades the view.
 With a mouse, hovering shows a node's card and a double click opens it. With touch,
 a tap selects a node and shows its card, and a long press or a double tap opens it.
 Screen readers open a node with its long-press action, which is hinted as Open.
-Graph keyboard navigation remains product follow-up.
+The graph canvas is keyboard operable; see [integration](doc/integration.md).
 
 ## Theming
 

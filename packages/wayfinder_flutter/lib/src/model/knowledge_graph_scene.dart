@@ -221,12 +221,12 @@ final class KnowledgeGraphScene {
   }
 }
 
-/// Scenes with more nodes than this lay out on another isolate.
+/// On native platforms, larger scenes lay out on another isolate.
 const knowledgeGraphIsolateThreshold = 120;
 
-/// The scene [query] asks for in [graph], laid out on another isolate when
-/// it may be large: its concepts, and the link targets that are no concept
-/// when [query] shows any.
+/// Lays out the concepts and any additional targets requested by [query].
+/// Large graphs use [compute], which runs on another isolate on native
+/// platforms and on the current event loop on the web.
 Future<KnowledgeGraphScene> layOutKnowledgeGraph(
   KnowledgeGraph graph,
   KnowledgeGraphQuery query,

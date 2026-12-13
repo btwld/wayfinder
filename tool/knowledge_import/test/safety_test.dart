@@ -29,6 +29,119 @@ void main() {
     return file;
   }
 
+  for (final targets in [
+    ['a', 'a/b'],
+    ['a/b', 'a'],
+    ['a', './A/b'],
+    ['A/b', 'a'],
+    ['ΟΣ', 'ος/sub.md'],
+    ['ος/sub.md', 'ΟΣ'],
+    ['ος', 'ΟΣ'],
+    ['directory'],
+    ['parent/b'],
+  ]) {
+    test('preflight preserves all targets on conflict $targets', () async {
+      final first = File(p.join(project.path, 'first'))
+        ..writeAsStringSync('before');
+      final parent = File(p.join(project.path, 'parent'))
+        ..writeAsStringSync('file');
+      final directory = Directory(p.join(project.path, 'directory'))
+        ..createSync();
+      final changes = File(p.join(temp.path, 'changes.json'))
+        ..writeAsStringSync(
+          jsonEncode({
+            'version': 1,
+            'changes': [
+              {
+                'path': 'first',
+                'content': 'after',
+                'expected_sha256': sha256
+                    .convert(first.readAsBytesSync())
+                    .toString(),
+              },
+              for (final path in targets) {'path': path, 'content': 'new'},
+            ],
+          }),
+        );
+      await expectLater(
+        KnowledgeImporter().apply(project, changes),
+        throwsFormatException,
+      );
+      expect(first.readAsStringSync(), 'before');
+      expect(parent.readAsStringSync(), 'file');
+      expect(directory.listSync(), isEmpty);
+      expect(project.listSync(), hasLength(3));
+    });
+  }
+
+  test('apply verifies a supplied lock digest before writing', () async {
+    final source = await _repository(temp, 'source', 'original');
+    final importer = KnowledgeImporter();
+    await _manifest(project, 'source', source.path);
+    final lock = await importer.resolve(project);
+    final plan = await importer.plan(project);
+    final review = jsonDecode(plan.readAsStringSync()) as Map<String, dynamic>;
+    review['changes'] = [
+      {'path': 'note.md', 'content': 'reviewed'},
+    ];
+    plan.writeAsStringSync(jsonEncode(review));
+    final lockFile = File(p.join(project.path, 'sources.lock.json'));
+    final original = jsonEncode(lock.toJson());
+    lockFile.writeAsStringSync(original.replaceFirst('"skills"', '"changed"'));
+    final target = File(p.join(project.path, 'note.md'));
+    await expectLater(importer.apply(project, plan), throwsFormatException);
+    expect(target.existsSync(), isFalse);
+    lockFile.writeAsStringSync(original);
+    await importer.apply(project, plan);
+    expect(target.readAsStringSync(), 'reviewed');
+  });
+
+  for (final failure in ['injected failure', 'Stale change set']) {
+    test('partial apply identifies saved files on $failure', () async {
+      final changes = File(p.join(temp.path, 'changes.json'))
+        ..writeAsStringSync(
+          jsonEncode({
+            'version': 1,
+            'changes': [
+              {'path': 'first', 'content': 'saved'},
+              {'path': 'last', 'content': 'pending'},
+            ],
+          }),
+        );
+      final first = File(p.join(project.path, 'first'));
+      final last = File(p.join(project.path, 'last'));
+      await expectLater(
+        IOOverrides.runZoned(
+          () => KnowledgeImporter().apply(project, changes),
+          fseGetType: (path, follow) async {
+            if (p.basename(path) == 'last' && first.existsSync()) {
+              if (failure == 'injected failure') {
+                throw FileSystemException('injected failure', path);
+              }
+              last.writeAsStringSync('concurrent edit');
+            }
+            return FileSystemEntity.typeSync(path, followLinks: follow);
+          },
+        ),
+        throwsA(
+          isA<FileSystemException>()
+              .having((e) => e.path, 'failed target', 'last')
+              .having(
+                (e) => e.message,
+                'saved paths and cause',
+                allOf(contains('Already wrote first.'), contains(failure)),
+              ),
+        ),
+      );
+      expect(first.readAsStringSync(), 'saved');
+      if (failure == 'injected failure') {
+        expect(last.existsSync(), isFalse);
+      } else {
+        expect(last.readAsStringSync(), 'concurrent edit');
+      }
+    });
+  }
+
   for (final relative in ['', '.', './', '././']) {
     test(
       'apply refuses a normalized project-root target: "$relative"',

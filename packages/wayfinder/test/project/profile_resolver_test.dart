@@ -11,7 +11,7 @@ import 'package:path/path.dart' as p;
 import 'package:test/test.dart';
 import 'package:wayfinder/project.dart';
 import 'package:wayfinder/src/project/profile_resolver.dart'
-    show resolveDefaultBranch, resolveSourcePackage;
+    show resolveSourcePackage;
 import 'package:wayfinder/wayfinder.dart';
 
 import 'support.dart';
@@ -28,20 +28,7 @@ void main() {
 
   late Map<String, List<int>> sourceFiles;
   setUpAll(() async {
-    final seed = await Directory.systemTemp.createTemp(
-      'wayfinder-profile-seed-',
-    );
-    try {
-      final fixture = await bitwildProject(seed);
-      sourceFiles = Map.unmodifiable({
-        for (final MapEntry(:key, :value) in (await fileSnapshot(
-          fixture.source.path,
-        )).entries)
-          key: List<int>.unmodifiable(value),
-      });
-    } finally {
-      await seed.delete(recursive: true);
-    }
+    sourceFiles = await bitwildSourceFiles();
   });
 
   setUp(() async {
@@ -344,15 +331,17 @@ void main() {
       await advanceSource();
       final before = await fileSnapshot(p.join(source.path, '.git'));
       final resolver = WayfinderProfileResolver(dataDirectory: data);
-      final result = await resolveDefaultBranch(
+      final result = await resolveSourcePackage(
         resolver,
         projectRoot: source.path,
         git: worktree.path,
+        ref: null,
+        path: 'profiles/bitwild',
         offline: true,
         allowFetch: (_) => false,
       );
-      expect(result.commit, old);
-      expect(result.commit, isNot(await sourceCommit()));
+      expect(result.package.commit, old);
+      expect(result.package.commit, isNot(await sourceCommit()));
       expect(result.fetches, isEmpty);
       expect(await fileSnapshot(p.join(source.path, '.git')), before);
       await noMirrors();
@@ -1578,10 +1567,12 @@ void main() {
 
   test('a refresh follows a source that moved its default branch', () async {
     final resolver = WayfinderProfileResolver(dataDirectory: data);
-    final first = await resolveDefaultBranch(
+    final first = await resolveSourcePackage(
       resolver,
       projectRoot: project.path,
       git: source.path,
+      ref: null,
+      path: 'profiles/bitwild',
     );
     final previous = await _gitOutput(source.path, [
       'rev-parse',
@@ -1591,26 +1582,30 @@ void main() {
     await _git(source.path, ['checkout', '-q', '-b', 'relocated-default']);
     await advanceSource();
     final moved = await sourceCommit();
-    expect(moved, isNot(first.commit));
+    expect(moved, isNot(first.package.commit));
 
-    final second = await resolveDefaultBranch(
+    final second = await resolveSourcePackage(
       resolver,
       projectRoot: project.path,
       git: source.path,
+      ref: null,
+      path: 'profiles/bitwild',
     );
-    expect(second.commit, moved);
+    expect(second.package.commit, moved);
     expect(second.fetches.single.kind, ProfileFetchKind.refresh);
     expect(second.fetches.single.ref, isNull);
 
     await _git(source.path, ['branch', '-D', previous]);
     await advanceSource();
     final afterDelete = await sourceCommit();
-    final third = await resolveDefaultBranch(
+    final third = await resolveSourcePackage(
       resolver,
       projectRoot: project.path,
       git: source.path,
+      ref: null,
+      path: 'profiles/bitwild',
     );
-    expect(third.commit, afterDelete);
+    expect(third.package.commit, afterDelete);
   });
 
   test('get fetches a locked commit the mirror lacks', () async {

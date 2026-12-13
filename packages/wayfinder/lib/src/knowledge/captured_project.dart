@@ -142,15 +142,22 @@ final class KnowledgeCapture {
     for (final bundle in this.bundles) {
       if (!ids.add(bundle.id)) throw ArgumentError('Duplicate bundle identity');
     }
+    final addresses = <(String?, String)>{};
+    for (final file in this.files) {
+      if (file.bundle != null && !ids.contains(file.bundle)) {
+        throw ArgumentError('Unknown bundle in inventory');
+      }
+      if (!addresses.add((file.bundle, file.path))) {
+        throw ArgumentError('Duplicate resource address');
+      }
+    }
     for (final bundle in this.bundles) {
       for (final concept in bundle.concepts.values) {
         knowledgeRelativePath('${concept.id}.md');
         if (concept.bundle != bundle.id ||
             concept.path != '${bundle.summary.path}/${concept.id}.md' ||
             concept.lineCount < 1 ||
-            !this.files.any(
-              (f) => f.bundle == bundle.id && f.path == '${concept.id}.md',
-            )) {
+            !addresses.contains((bundle.id, '${concept.id}.md'))) {
           throw ArgumentError(
             'Concept must address an inventoried bundle file.',
           );
@@ -161,15 +168,6 @@ final class KnowledgeCapture {
         throw ArgumentError(
           'Bundle projection does not match its identity/count.',
         );
-      }
-    }
-    final addresses = <(String?, String)>{};
-    for (final file in this.files) {
-      if (file.bundle != null && !ids.contains(file.bundle)) {
-        throw ArgumentError('Unknown bundle in inventory');
-      }
-      if (!addresses.add((file.bundle, file.path))) {
-        throw ArgumentError('Duplicate resource address');
       }
     }
   }

@@ -1,11 +1,16 @@
 import 'dart:async';
+import 'dart:convert';
 import 'dart:io';
 import 'dart:isolate';
+import 'dart:typed_data';
 
 import 'package:path/path.dart' as p;
+import 'package:test/test.dart' show addTearDown;
 import 'package:wayfinder/project.dart';
 import 'package:wayfinder_embeddings/knowledge_store.dart';
+import 'package:wayfinder_embeddings/okf_knowledge.dart';
 import 'package:wayfinder_embeddings/testing.dart';
+import 'package:wayfinder_embeddings/wayfinder_embeddings.dart';
 
 /// Copies the store fixture bundle to `<parent>/<name>` and returns it as a
 /// project bundle.
@@ -146,3 +151,58 @@ Future<Map<String, List<int>>> treeBytes(
               : await entity.readAsBytes())
         : const <int>[],
 };
+
+/// Replays the published rows through exhaustive in-memory search.
+Future<
+  ({
+    KnowledgeIndex index,
+    KnowledgeSnapshot snapshot,
+    List<Float32List> vectors,
+  })
+>
+exhaustiveIndex(
+  GenerationFormat format,
+  String directory,
+  ProjectBundle bundle,
+  BaseEmbedder embedder,
+) async {
+  addTearDown(embedder.dispose);
+  final reader = await format.open(currentGeneration(directory));
+  final List<Float32List> vectors;
+  final KnowledgeSnapshot snapshot;
+  try {
+    final record = jsonDecode(await reader.record()) as Map<String, Object?>;
+    snapshot = KnowledgeSnapshot.fromMap(
+      record['snapshot'] as Map<String, Object?>,
+      linkFields: wayfinderLinkFields,
+    );
+    vectors = [
+      for (final row in await reader.vectors()) Float32List.fromList(row),
+    ];
+  } finally {
+    await reader.close();
+  }
+  final store = MemoryStore();
+  addTearDown(store.close);
+  final index = KnowledgeIndex.fromSnapshot(
+    snapshot: snapshot,
+    store: store,
+    embedder: embedder,
+    includeContext: true,
+    bundleRoot: bundle.root,
+  );
+  await store.replaceChunks(
+    chunks: snapshot.chunks,
+    removeChunkIds: {},
+    embeddings: [
+      for (final (ordinal, chunk) in snapshot.chunks.indexed)
+        Embedding(
+          chunkId: chunk.id,
+          modelName: index.embeddingModelName,
+          source: embedder.sourceName,
+          vector: vectors[ordinal],
+        ),
+    ],
+  );
+  return (index: index, snapshot: snapshot, vectors: vectors);
+}

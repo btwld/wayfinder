@@ -92,7 +92,7 @@ directories.
 A host can adopt in process with Wayfinder's `KnowledgeAdoption`. It plans
 steps 1 and 2 without writing in the project, so a person sees every file
 first, then applies them whole or not at all
-([ADR-0020](../docs/adr/0020-programmatic-adoption.md)). It returns step 3's
+([ADR-0020](../knowledge/authoring/adopt-by-plan-then-apply.md)). It returns step 3's
 paragraph as text, because a repository's agent configuration is its own,
 and adds the bundle's `.okf.lock`, which okf keeps at the bundle root, to
 `.gitignore`.
@@ -195,7 +195,7 @@ generator is an implementation convenience, not a required bundle artifact.
 
 A tool that changes a bundle on its author's behalf, such as `KnowledgeWriter`
 in `package:wayfinder/authoring.dart`, applies the change through okf's write
-path and judges the result before it writes ([ADR-0019](../docs/adr/0019-profile-aware-writes.md)).
+path and judges the result before it writes ([ADR-0019](../knowledge/authoring/write-through-a-delta-gate.md)).
 It MUST:
 
 - **Rewrite only the generated files the change affects.** When a rule in the
@@ -429,7 +429,7 @@ skill's guidance as checked.
 
 ### 4.6 Compatibility evidence
 
-[`docs/compatibility-review.md`](../docs/compatibility-review.md) records the
+[Engine compatibility with OKF](../knowledge/architecture/engine-compatibility-with-okf.md) records the
 engine's review against its `okf` package and the pinned OKF specification.
 It answers whether the engine keeps OKF's result and meaning intact. Each
 Profile records the OKF review of its own rules and declared keys in its
@@ -508,9 +508,13 @@ can supply committed package and skill objects without a mirror; see
 Hosts may explicitly collect managed mirrors with the resolver's
 `pruneMirrors` API, using recorded usage or a demonstrably missing local
 source whose immediate parent can be listed, under each mirror's lock.
-Collection preserves package snapshots used by read-only selection;
-reinstalling skills from an evicted mirror may require fetching again. A dry
-run only reports eligible entries.
+Collection preserves package snapshots used by read-only selection. A
+mirror may hold the only copy of a locked skill, even when visible Git refs
+agree. Reinstallation can fail even after fetching. The CLI offers only
+`prune --dry-run` for these entries. It reports candidates, lock and retry
+state, recorded times and estimated file lengths without writing or fetching.
+It cannot establish recoverability. A later explicit library call evaluates
+all entries again and can include newly eligible ones.
 If a current lock's selected commit is absent, a read-only command does not
 substitute the current branch tip: run `get` to recover the exact commit or
 `upgrade` to select a new revision deliberately. Failed resolution leaves the
@@ -529,6 +533,11 @@ NOT replace or remove a directory without a marker for its id, and fails
 before writing the lock when one is in the way. It removes a marked directory
 whose Profile no longer ships a skill or is no longer locked. Projects commit
 the installed directories, so agents without wayfinder read the same skill.
+When planning and applying separately, use the same data directory. Apply
+rechecks each planned install and retirement under the project lock. Replan
+after `resolution-stale`. A current copy in one root need not be replaced
+to repair the other. When two allowed paths name the same physical target,
+one operation suffices. This does not combine distinct Git locations.
 `validate` reads each chain member's marker without writing; a missing
 directory or a marker for another revision is the `wayfinder/profile-skill-stale`
 warning (§4.1), which never changes the gate.
@@ -542,7 +551,8 @@ current lock/cache, checking each package's `release` and parent against
 the lock. Missing or stale source state leaves
 the Profile `NOT ASSESSED` with the `wayfinder/profile-unresolved` diagnostic
 alongside the independent OKF report; neither
-CLI `validate` nor read-only MCP `validate` fetches or writes a lock. The
+CLI `validate` nor MCP `validate` fetches or writes a lock. Validation may
+restore missing package snapshots from locally available Git objects. The
 engine then evaluates every rule in the chain (§5.6). An ancestor project
 config that does not list the bundle never applies to it silently (§4.4).
 An unknown package never falls back to the newest rules.
@@ -760,8 +770,10 @@ particular names expresses that policy in its rule schema over `path` and
 
 Path-target checks use the loaded inventory for every in-bundle file or
 implied directory, including in-memory candidates; they never recover a removed
-candidate file from disk. Disk lookup applies only to relative targets outside
-the bundle. Embedded hosts may replace only that external lookup through
+candidate file from disk. For a filesystem root, normalize the decoded
+target against that root before dispatch. A relative path that leaves and
+reenters the bundle still uses the inventory. Only paths that remain
+outside the bundle can reach disk lookup. Embedded hosts may replace only that external lookup through
 `ProfileValidator.outsideBundleExists` (or `resolvePathTarget`'s matching
 argument), supplying observations coherent with their loaded input. Callback
 errors propagate so an unavailable observation cannot silently pass; omitted
@@ -863,7 +875,7 @@ record (§9), and a wayfinder release. A change that would make the engine
 read an existing package differently bumps `format`, so an older package is
 reported as unsupported rather than reinterpreted. An upstream OKF
 specification release needs an engine compatibility review
-([`docs/compatibility-review.md`](../docs/compatibility-review.md)) before
+([Engine compatibility with OKF](../knowledge/architecture/engine-compatibility-with-okf.md)) before
 the engine reads it.
 
 Each Profile changes through its own release process, in its own repository.
@@ -930,6 +942,23 @@ Entries below are newest-first decision history. Earlier format numbers and
 "next wayfinder release" wording describe the decision at that time, not
 additional formats this engine reads. The current contract in §5.4 reads
 format 3 only; historical entries are not compatibility promises for format 2.
+
+**Candidate paths and reviewed skill changes, 2026-12-12.**
+A path like `../knowledge/cited.md` could bypass the loaded inventory in a
+candidate edit (§5.6). It now sees additions and deletions in the candidate.
+Hosts no longer receive an external lookup for such paths. For §4.7,
+nested Git sources use paths from the committed tree root. Apply checks
+the reviewed skill targets because another writer can change a directory
+between planning and installation. Replan after a refusal. These corrections
+require no schema, golden, lock, Profile format or OKF migration. The
+resolver still reads format 3 only.
+
+**Read-only Profile mirror preview, 2026-12-12.**
+§4.4 documents inspection for #181. Eviction of an offline pin can break
+skill reinstallation while cached package selection continues to work.
+The CLI requires a dry run and leaves indexes alone. The Dart collector
+retains its explicit behavior. No package, schema, lock or OKF migration
+is needed.
 
 **Bounded browsing document capture, 2026-11-10.**
 Affected surface: public core/native reader APIs and capture documentation; no
