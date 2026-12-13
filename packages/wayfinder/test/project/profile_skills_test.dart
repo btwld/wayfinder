@@ -8,6 +8,8 @@ import 'package:test/test.dart';
 import 'package:wayfinder/project.dart';
 import 'package:wayfinder/wayfinder.dart';
 
+import 'support.dart';
+
 const _claude = '.claude/skills/acme-notes';
 const _agents = '.agents/skills/acme-notes';
 
@@ -172,14 +174,8 @@ void main() {
               if (missingMirror) {
                 await Directory(workingDirectory!).delete(recursive: true);
               } else {
-                await File(
-                  p.join(
-                    workingDirectory!,
-                    'objects',
-                    at.substring(0, 2),
-                    at.substring(2),
-                  ),
-                ).delete();
+                await hideFixtureGitObject(temp, workingDirectory!, at);
+                await _git(source.path, ['cat-file', '-e', at]);
               }
               damaged = true;
             }

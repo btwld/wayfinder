@@ -76,14 +76,7 @@ void main() {
         'rev-parse',
         '$pin:profiles/bitwild/skill',
       ]);
-      await File(
-        p.join(
-          source.path,
-          '.git/objects',
-          tree.substring(0, 2),
-          tree.substring(2),
-        ),
-      ).delete();
+      await hideFixtureGitObject(temp, p.join(source.path, '.git'), tree);
 
       Future<ProfileResolutionPlan> repair() => resolver.plan(
         project.path,

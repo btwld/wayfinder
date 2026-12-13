@@ -458,11 +458,9 @@ void main() {
         worktree.path,
         'v2026.3',
       ]);
-      final config = File(p.join(project.path, 'wayfinder.json'));
-      await config.writeAsString(
-        (await config.readAsString()).replaceAll(source.path, worktree.path),
-      );
+      await configureSelfHostingProfile(project, git: worktree.path);
       await resolver.resolve(project.path);
+      expect(await mirror(worktree.path).exists(), isTrue);
       await fixtureGit(source.path, ['worktree', 'remove', worktree.path]);
       final result = await resolver.pruneMirrors();
       expect(result.removed.single.path, mirror(worktree.path).path);
