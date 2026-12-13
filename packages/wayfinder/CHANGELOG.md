@@ -48,7 +48,9 @@
 
 - Add library-only `WayfinderProfileResolver.pruneMirrors` with dry-run results
   for missing local sources, unused mirrors and owned abandoned clone staging.
-  Preserve package snapshots; evicted mirrors may need fetching for skills.
+  Explicit collection preserves package snapshots but can remove the last
+  copy of a locked skill. Legacy mirrors with linked Git configuration or a
+  redirected common directory are preserved and reported as inspection errors.
   Usage and staging bookkeeping is best-effort.
 - Read committed Profile packages and skills from the project's own repository
   without cloning a mirror or changing the source; see

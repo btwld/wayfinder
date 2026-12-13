@@ -204,6 +204,106 @@ void main() {
     });
   }
 
+  test('preview preserves the only offline copy of a locked skill', () async {
+    // The retained copy predates a local revision used by this project.
+    final retained = Directory(p.join(temp.path, 'retained'));
+    await fixtureGit(temp.path, [
+      'clone',
+      '--bare',
+      '--no-local',
+      source.path,
+      retained.path,
+    ]);
+    final skill = File(p.join(source.path, 'profiles/bitwild/skill/SKILL.md'));
+    await skill.writeAsString('\nLocal revision.\n', mode: FileMode.append);
+    final expected = await skill.readAsBytes();
+    await fixtureGit(source.path, ['commit', '-qam', 'Local skill']);
+    await fixtureGit(source.path, ['tag', '-f', 'v2026.3']);
+    final resolution = await resolver.resolve(project.path);
+    final pin = resolution.packages.values.single.commit;
+    final lock = File(p.join(project.path, 'wayfinder.lock'));
+    final locked = await lock.readAsBytes();
+
+    // Refresh the mirror against the retained copy. The visible refs match,
+    // but only the mirror still has the locked commit.
+    await source.delete(recursive: true);
+    await retained.rename(source.path);
+    await fixtureGit(mirror().path, [
+      '-c',
+      'gc.auto=0',
+      '-c',
+      'maintenance.auto=false',
+      'remote',
+      'update',
+      '--prune',
+      'origin',
+    ]);
+    const refs = ['show-ref', '--head'];
+    expect(
+      await fixtureGit(mirror().path, refs),
+      await fixtureGit(source.path, refs),
+    );
+    Future<bool> hasPin(Directory repository) async =>
+        (await Process.run('git', [
+          'cat-file',
+          '-e',
+          '$pin^{commit}',
+        ], workingDirectory: repository.path)).exitCode ==
+        0;
+    expect(await hasPin(source), isFalse);
+    expect(await hasPin(mirror()), isTrue);
+
+    final installed = [
+      for (final root in ['.agents', '.claude'])
+        File(
+          p.join(project.path, root, 'skills', 'bitwild-profile', 'SKILL.md'),
+        ),
+    ];
+    Future<ProfileResolutionPlan> reinstall() async {
+      for (final file in installed) {
+        await file.parent.delete(recursive: true);
+      }
+      return resolver.plan(
+        project.path,
+        lockedOnly: true,
+        allowFetch: (_) => false,
+      );
+    }
+
+    await age(mirror());
+    for (final reason in [
+      ProfileMirrorPruneReason.unused,
+      ProfileMirrorPruneReason.missingSource,
+    ]) {
+      if (reason == ProfileMirrorPruneReason.missingSource) {
+        await source.delete(recursive: true);
+      }
+      final preview = await resolver.pruneMirrors(dryRun: true);
+      expect(preview.errors, isEmpty);
+      expect(preview.removed, isEmpty);
+      expect(preview.candidates.single.reason, reason);
+      final plan = await reinstall();
+      expect(plan.fetches, isEmpty);
+      await resolver.apply(plan);
+      for (final file in installed) {
+        expect(await file.readAsBytes(), expected);
+      }
+      expect(await lock.readAsBytes(), locked);
+    }
+
+    // Explicit eviction leaves package selection usable but loses the skill.
+    expect((await resolver.pruneMirrors()).removed.single.path, mirror().path);
+    await expectLater(
+      reinstall(),
+      throwsA(isA<ProfileFetchRequiredException>()),
+    );
+    expect(
+      await resolver.select(p.join(project.path, 'knowledge')),
+      isA<SelectedProfile>(),
+    );
+    expect(await lock.readAsBytes(), locked);
+  });
+
   test('missing local sources make mirrors eligible', () async {
     await resolver.resolve(project.path);
     await source.delete(recursive: true);
@@ -330,6 +430,51 @@ void main() {
     expect(await unknown.exists(), isTrue);
   });
 
+  test('legacy inspection never follows a linked Git config', () async {
+    final root = await legacy(p.join(temp.path, 'gone'));
+    final config = File(p.join(root.path, 'config'));
+    final outside = await config.rename(p.join(temp.path, 'outside'));
+    await Link(config.path).create(outside.path);
+    final before = await outside.readAsBytes();
+    for (final dryRun in [true, false]) {
+      final result = await resolver.pruneMirrors(dryRun: dryRun);
+      expect(result.candidates, isEmpty);
+      expect(result.errors.single.path, root.path);
+      expect(await root.exists(), isTrue);
+      expect(await metadata(root).exists(), isFalse);
+      expect(await outside.readAsBytes(), before);
+    }
+  });
+
+  for (final name in ['commondir', 'config.worktree']) {
+    test('legacy inspection refuses redirected $name before Git', () async {
+      final root = await legacy(p.join(temp.path, 'gone'));
+      final path = p.join(root.path, name);
+      if (name == 'commondir') {
+        await File(path).writeAsString('${source.path}/.git\n');
+      } else {
+        await Link(path).create(p.join(source.path, '.git', 'config'));
+      }
+      var called = false;
+      final inspecting = WayfinderProfileResolver(
+        dataDirectory: data,
+        git: (arguments, {workingDirectory, cancel}) {
+          called = true;
+          fail('unexpected Git lookup');
+        },
+      );
+      for (final dryRun in [true, false]) {
+        final result = await inspecting.pruneMirrors(dryRun: dryRun);
+        expect(called, isFalse);
+        expect(result.candidates, isEmpty);
+        expect(result.removed, isEmpty);
+        expect(result.errors.single.path, root.path);
+        expect(await root.exists(), isTrue);
+        expect(await metadata(root).exists(), isFalse);
+      }
+    });
+  }
+
   test('restore records mirror use; package-only selection does not', () async {
     await resolver.resolve(project.path);
     await age(mirror());
@@ -395,6 +540,26 @@ void main() {
       isTrue,
     );
   });
+
+  test(
+    'a valid sidecar for another location never authorizes eviction',
+    () async {
+      await resolver.resolve(project.path);
+      await age(mirror());
+      final sidecar = metadata(mirror());
+      final record = jsonDecode(await sidecar.readAsString()) as Map;
+      record['location'] = p.join(temp.path, 'other-source');
+      await sidecar.writeAsString(jsonEncode(record));
+      final before = await fileSnapshot(data.path);
+      for (final dryRun in [true, false]) {
+        final result = await resolver.pruneMirrors(dryRun: dryRun);
+        expect(result.candidates, isEmpty);
+        expect(result.removed, isEmpty);
+        expect(result.errors.single.path, mirror().path);
+        expect(await fileSnapshot(data.path), before);
+      }
+    },
+  );
 
   test('unknown metadata and origin lookup errors preserve mirrors', () async {
     await resolver.resolve(project.path);
@@ -611,6 +776,36 @@ void main() {
       );
     },
   );
+
+  test('interrupted deletion records the reason before retry', () async {
+    await resolver.resolve(project.path);
+    await age(mirror());
+    final blocked = await Directory(p.join(mirror().path, 'blocked')).create();
+    final child = await File(p.join(blocked.path, 'held')).writeAsString('x');
+    try {
+      expect((await Process.run('chmod', ['500', blocked.path])).exitCode, 0);
+      try {
+        await child.delete();
+        markTestSkipped('This user deletes files in a read-only directory.');
+        return;
+      } on FileSystemException {
+        // Deletion is actually denied in this fixture.
+      }
+      final result = await resolver.pruneMirrors();
+      expect(result.errors.single.path, mirror().path);
+      expect(result.removed, isEmpty);
+      final record = jsonDecode(await metadata(mirror()).readAsString()) as Map;
+      expect(record['deleting'], 'unused');
+    } finally {
+      await Process.run('chmod', ['700', blocked.path]);
+    }
+    final retry = await resolver.pruneMirrors(
+      unusedFor: const Duration(days: 60),
+    );
+    expect(retry.errors, isEmpty);
+    expect(retry.removed.single.path, mirror().path);
+    expect(await mirror().exists(), isFalse);
+  }, skip: Platform.isWindows ? 'chmod is POSIX' : false);
 
   test('partial deletion remains retryable on Windows', () async {
     await resolver.resolve(project.path);
