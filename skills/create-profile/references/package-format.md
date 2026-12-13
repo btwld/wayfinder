@@ -102,6 +102,11 @@ root.
   default.
 - `at` names the location to report, `self` by default.
 
+`headings` lists only top-level H1 headings in the concept body, in document
+order, including repeats. Subheadings, headings inside block quotes or lists,
+and examples in fenced code blocks do not count. Each `value` is the parsed
+heading text. `normalized` trims that text and converts it to lowercase.
+
 `sibling_directory` is a boolean: the loaded file inventory contains a
 directory beside the concept with the same name as its filename without
 `.md`. For `references/vendor.md`, that directory is `references/vendor/`.
