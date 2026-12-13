@@ -1,6 +1,8 @@
 import 'dart:async';
 
 import 'package:test/test.dart';
+import 'package:wayfinder_embeddings/okf_knowledge.dart';
+import 'package:wayfinder_embeddings/testing.dart';
 import 'package:wayfinder_embeddings/wayfinder_embeddings.dart';
 
 /// Creates a 384-dimensional test vector with a unique pattern based on seed.
@@ -27,6 +29,34 @@ void runStoreContract(FutureOr<BaseStore> Function() createStore) {
   tearDown(() async {
     await store.close();
   });
+
+  test(
+    'a contextual title change refreshes each source of the same model',
+    () async {
+      KnowledgeIndex index(String source) =>
+          KnowledgeIndex(store: store, embedder: _TitleEmbedder(source));
+      final a = index('a');
+      final b = index('b');
+      KnowledgeSnapshot snapshot(String title) => KnowledgeSnapshot.fromSources(
+        {'a.md': '---\ntype: Guideline\ntitle: $title\n---\n\nBody text.\n'},
+        bundleId: 'one',
+      );
+      final original = snapshot('OldTitle');
+      final changed = snapshot('NewTitle');
+      expect(changed.chunks.single.id, original.chunks.single.id);
+      await a.synchronize(original);
+      await b.synchronize(original);
+      expect((await b.synchronize(original)).embeddedChunks, 0);
+      expect((await a.synchronize(changed)).embeddedChunks, 1);
+      final update = await b.synchronize(changed);
+      final score = (await b.search('NewTitle')).matches.single.similarity;
+      expect((score, update.embeddedChunks), (1.0, 1));
+      for (final index in [a, b]) {
+        final unchanged = await index.synchronize(changed);
+        expect((unchanged.embeddedChunks, unchanged.writtenChunks), (0, 0));
+      }
+    },
+  );
 
   test(
     'replacement removes obsolete vectors and preserves unrelated chunks',
@@ -620,4 +650,18 @@ void runStoreContract(FutureOr<BaseStore> Function() createStore) {
       throwsUnsupportedError,
     );
   });
+}
+
+class _TitleEmbedder extends DeterministicTestEmbedder {
+  _TitleEmbedder(this.sourceName)
+    : super(
+        modelName: 'shared-model',
+        vectorOf: (text) => [
+          text.contains('NewTitle') ? 1.0 : -1.0,
+          ...List.filled(383, 0.0),
+        ],
+      );
+
+  @override
+  final String sourceName;
 }

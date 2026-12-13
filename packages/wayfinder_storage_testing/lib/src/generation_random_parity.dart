@@ -1,5 +1,5 @@
 /// Compares search through the generation reader with the exhaustive scan
-/// over a [MemoryStore], on vectors with many exact ties and float32
+/// over a memory store, on vectors with many exact ties and float32
 /// neighbours, with and without filters.
 library;
 
@@ -12,13 +12,9 @@ import 'package:path/path.dart' as p;
 import 'package:test/test.dart';
 import 'package:wayfinder/project.dart';
 import 'package:wayfinder_embeddings/knowledge_store.dart';
-// The test oracle exercises the library's exhaustive search.
-// ignore: implementation_imports
-import 'package:wayfinder_embeddings/src/okf/knowledge_index.dart';
-// ignore: implementation_imports
-import 'package:wayfinder_embeddings/src/okf/knowledge_snapshot.dart';
-import 'package:wayfinder_embeddings/wayfinder_embeddings.dart';
-import 'store_support.dart' show currentGeneration;
+import 'package:wayfinder_embeddings/okf_knowledge.dart';
+
+import 'store_support.dart' show exhaustiveIndex;
 
 /// Registers randomized near-tie search parity for [format].
 void runGenerationRandomParity(
@@ -65,36 +61,11 @@ void runGenerationRandomParity(
       addTearDown(plain.dispose);
       await plain.index(bundle);
     }
-    final reader = await format.open(currentGeneration(built.index));
-    final record = jsonDecode(await reader.record()) as Map<String, Object?>;
-    final snapshot = KnowledgeSnapshot.fromMap(
-      record['snapshot'] as Map<String, Object?>,
-      linkFields: wayfinderLinkFields,
-    );
-    final vectors = await reader.vectors();
-    await reader.close();
-    final store = MemoryStore();
-    addTearDown(store.close);
-    final embedder = _Embedder();
-    final index = KnowledgeIndex.fromSnapshot(
-      snapshot: snapshot,
-      store: store,
-      embedder: embedder,
-      includeContext: true,
-      bundleRoot: bundle.root,
-    );
-    await store.replaceChunks(
-      chunks: snapshot.chunks,
-      removeChunkIds: {},
-      embeddings: [
-        for (final (o, c) in snapshot.chunks.indexed)
-          Embedding(
-            chunkId: c.id,
-            modelName: index.embeddingModelName,
-            source: embedder.sourceName,
-            vector: vectors[o],
-          ),
-      ],
+    final (:index, :snapshot, vectors: _) = await exhaustiveIndex(
+      format,
+      built.index,
+      bundle,
+      _Embedder(),
     );
     for (var q = 0; q < 60; q++) {
       for (final limit in [1, 2, 3, 7]) {

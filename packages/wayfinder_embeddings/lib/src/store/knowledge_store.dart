@@ -18,6 +18,7 @@ import '../embedding/model_cache.dart' show EmbeddingModelCache;
 import '../models/embedding.dart';
 import '../okf/knowledge_index.dart';
 import '../okf/knowledge_snapshot.dart';
+import '../storage/embedding_key.dart';
 import '../storage/memory_store.dart';
 import 'encoder.dart';
 import 'generation.dart';
@@ -70,6 +71,25 @@ List<String> _unindexed(List<String> assets) => List.unmodifiable(
 /// the namespace `directory` that holds its generations, and the `writer`
 /// lock file in that directory.
 typedef _Namespace = ({String root, Directory directory, File writer});
+
+enum _RootState { present, missing, unavailable }
+
+/// A missing parent, denied lookup or replacement link cannot establish
+/// that the bundle itself has been removed.
+Future<_RootState> _rootState(String path) async {
+  try {
+    if (await Directory(path).exists()) return _RootState.present;
+    final parent = Directory(p.dirname(path));
+    final resolved = await parent.resolveSymbolicLinks();
+    if (!p.equals(resolved, parent.path)) return _RootState.unavailable;
+    await for (final entry in parent.list(followLinks: false)) {
+      if (p.equals(entry.path, path)) return _RootState.unavailable;
+    }
+    return _RootState.missing;
+  } on FileSystemException {
+    return _RootState.unavailable;
+  }
+}
 
 final class _MissingFormatMarker extends WayfinderException {
   _MissingFormatMarker(String markers, String files)
@@ -429,9 +449,9 @@ class WayfinderKnowledgeStore {
   /// embedding count before the first batch and after every batch. A run
   /// reports [IndexPhase.loading] before it opens the encoder, so loading a
   /// model is reported as loading. [cancel] is checked between steps and
-  /// batches, last right after the [IndexPhase.publishing] event: a
-  /// cancelled run writes nothing, leaves the current generation, and throws
-  /// `cancelled`.
+  /// batches, including before publication. A cancelled run throws
+  /// `cancelled` and leaves the current generation in place. It may already
+  /// have updated the writer lock or collected expired generations.
   ///
   /// Searches keep reading the current generation while the run embeds, and
   /// read the new one once it is published.
@@ -462,6 +482,7 @@ class WayfinderKnowledgeStore {
         } on WayfinderException {
           // Indexing replaces an incomplete or incompatible saved generation.
         }
+        throwIfCancelled(cancel);
         if (_assess(index, files, previous?.saved) case KnowledgeIndexCurrent(
           :final warnings,
         )) {
@@ -553,6 +574,7 @@ class WayfinderKnowledgeStore {
         throwIfCancelled(cancel);
         final rows = <Float32List>[];
         final inputs = <String>[];
+        final inputKey = embeddingInputKey(encoder.identity.source, _space);
         for (final chunk in fitted.chunks) {
           final vector = await store.getEmbedding(
             chunk.id,
@@ -561,7 +583,7 @@ class WayfinderKnowledgeStore {
           );
           final input =
               (store.chunks[chunk.id]?.metadata['okfEmbeddingInputs']
-                  as Map?)?[_space];
+                  as Map?)?[inputKey];
           if (vector == null || input is! String) {
             throw StateError('Indexing left a passage without its vector.');
           }
@@ -814,11 +836,12 @@ class WayfinderKnowledgeStore {
     return forgotten.keys.toList()..sort();
   });
 
-  /// Deletes what no bundle will use again: every index of a root that no
-  /// longer exists, and indexes of other configurations or encoders that no
-  /// operation used for [unusedFor]. Indexes an operation is writing are
-  /// left for a later prune. Indexes earlier releases wrote elsewhere under
-  /// `indexes/` are never touched.
+  /// Deletes indexes of roots missing under an accessible parent, and
+  /// indexes of other configurations or encoders unused for [unusedFor].
+  /// When a recorded root cannot be checked, its indexes are left alone
+  /// and [KnowledgePruneResult.unavailableRoots] names it.
+  /// Indexes an operation is writing are left for a later prune. Indexes
+  /// earlier releases wrote elsewhere under `indexes/` are never touched.
   ///
   /// A lock file is deleted only once no operation used it for [unusedFor],
   /// as well, so no operation is opening it; one that opened it just before
@@ -835,6 +858,7 @@ class WayfinderKnowledgeStore {
     final data = await _resolvedDataDirectory();
     final indexes = Directory(p.join(data, 'indexes', 'bundles'));
     final removed = <KnowledgePrunedIndex>[];
+    final unavailable = <String>{};
     final busy = <String>[];
     final now = DateTime.now();
     if (await indexes.exists()) {
@@ -889,14 +913,23 @@ class WayfinderKnowledgeStore {
           }
 
           Future<String?> reason() async {
-            if (root != null && !await Directory(root).exists()) {
-              return 'missing-root';
+            if (root case final path?) {
+              switch (await _rootState(path)) {
+                case _RootState.missing:
+                  return 'missing-root';
+                case _RootState.unavailable:
+                  unavailable.add(path);
+                  return null;
+                case _RootState.present:
+                  break;
+              }
             }
             if (key == _configurationKey) return null;
             return await unused() ? 'other-configuration' : null;
           }
 
           if (await reason() == null) {
+            if (unavailable.contains(root)) continue;
             // A kept index still loses generations whose grace has passed.
             final lock = await WayfinderFileLock.tryExclusive(file);
             if (lock == null) continue;
@@ -950,6 +983,7 @@ class WayfinderKnowledgeStore {
     }
     return KnowledgePruneResult(
       removed: removed,
+      unavailableRoots: unavailable.toList()..sort(),
       busy: busy,
       projectLocks: await WayfinderProfileResolver(
         dataDirectory: Directory(data),
@@ -1733,13 +1767,14 @@ class WayfinderKnowledgeStore {
     final vectors = pinned.verified!;
     final store = MemoryStore();
     final snapshot = saved.snapshot.chunks;
+    final inputKey = embeddingInputKey(saved.source, saved.model);
     await store.replaceChunks(
       chunks: [
         for (final (i, chunk) in snapshot.indexed)
           chunk.copyWith(
             metadata: {
               ...chunk.metadata,
-              'okfEmbeddingInputs': {saved.model: saved.inputs[i]},
+              'okfEmbeddingInputs': {inputKey: saved.inputs[i]},
             },
           ),
       ],

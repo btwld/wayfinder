@@ -4,6 +4,7 @@
 
 * **Update**: [Release Wayfinder](ways-of-working/release-wayfinder.md) Separate hosted publication from the paused three-platform distribution steps.
 * **Update**: [Adopt by plan, then apply](authoring/adopt-by-plan-then-apply.md) Preserve concurrent edits and recovery backups when an adoption fails.
+* **Update**: [Publish indexes as immutable generations](retrieval/publish-indexes-as-immutable-generations.md) Distinguish cancelled scans from published generations and preserve uncertain roots.
 
 * **Update**: [Judge the bundle against its own checkout](ways-of-working/judge-the-bundle-against-its-own-checkout.md) Give the command that regenerates knowledge indexes before a pull request.
 

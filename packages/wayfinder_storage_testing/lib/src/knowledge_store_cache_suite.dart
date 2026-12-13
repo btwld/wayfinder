@@ -395,12 +395,19 @@ void runCacheSuite(GenerationFormatHarness harness) {
       };
       final searching = search(idle, query: 'weather');
       await entered.future;
-      await Future<void>.delayed(const Duration(milliseconds: 300));
-      expect(reopened.isDisposed, isFalse, reason: 'a search still uses it');
-      h.beforeQuery = null;
-      release.complete();
+      // The previous encoder can time out while the search reads files
+      // before acquisition. Check the one actually blocked in beforeQuery.
+      final active = h.encoders.last;
+      try {
+        await Future<void>.delayed(const Duration(milliseconds: 300));
+        expect(active.isDisposed, isFalse, reason: 'a search still uses it');
+      } finally {
+        h.beforeQuery = null;
+        release.complete();
+      }
       expect((await searching).matches, isNotEmpty);
-      await _until(() => reopened.isDisposed);
+      await _until(() => active.isDisposed);
+      expect(active.disposals, 1);
       expect(reopened.disposals, 1);
     });
 

@@ -86,21 +86,6 @@ int readInt(Map<String, Object?> map, String key, {required String context}) =>
       ),
     };
 
-/// Reads a double at [key], accepting any finite number.
-double readDouble(
-  Map<String, Object?> map,
-  String key, {
-  required String context,
-}) => switch (map[key]) {
-  final num value => value.toDouble(),
-  final value => throw formatFieldError(
-    context,
-    key,
-    'must be a number',
-    value,
-  ),
-};
-
 /// Reads a map at [key], rejecting a missing or mistyped value.
 Map<Object?, Object?> readMap(
   Map<String, Object?> map,

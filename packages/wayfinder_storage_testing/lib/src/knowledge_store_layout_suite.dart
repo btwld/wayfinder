@@ -391,6 +391,32 @@ Future<void> main(List<String> arguments) async {
       expect(events.map((e) => e.phase), [IndexPhase.scanning]);
     });
 
+    test('cancelling an unchanged scan preserves the publication', () async {
+      final opened = <TestEmbedder>[];
+      final knowledge = store(TestEncoderProvider(opened));
+      final first = await knowledge.index(bundle);
+      final generation = currentGeneration(first.index);
+      final saved = await treeBytes(generation);
+      final cancel = WayfinderCancellationController();
+      await expectLater(
+        knowledge.index(
+          bundle,
+          cancel: cancel,
+          onProgress: (event) {
+            expect(event.phase, IndexPhase.scanning);
+            cancel.cancel();
+          },
+        ),
+        throwsA(
+          isA<WayfinderException>().having((e) => e.code, 'code', 'cancelled'),
+        ),
+      );
+      expect(currentGeneration(first.index).path, generation.path);
+      expect(await treeBytes(generation), saved);
+      expect((await knowledge.index(bundle)).current, isTrue);
+      expect(opened, hasLength(1));
+    });
+
     test('a cancelled first index writes no generation', () async {
       final opened = <TestEmbedder>[];
       final knowledge = store(TestEncoderProvider(opened));
@@ -881,6 +907,60 @@ Future<void> main(List<String> arguments) async {
         expectKept([sibling, outside]);
       });
     });
+
+    for (final denied in [false, true]) {
+      test(
+        'prune skips a ${denied ? 'denied' : 'missing'} parent but removes a missing child',
+        () async {
+          final parent = await Directory(p.join(temp.path, 'mount')).create();
+          final retained = await copyStoreBundle(parent);
+          final knowledge = store();
+          final kept = await knowledge.index(retained);
+          final other = await store(
+            DeterministicEncoderProvider(model: 'old'),
+          ).index(retained);
+          final generation = currentGeneration(kept.index);
+          final saved = await treeBytes(generation);
+          final gone = await knowledge.index(bundle);
+          await Directory(bundle.root).delete(recursive: true);
+          if (denied) {
+            expect(
+              (await Process.run('chmod', ['000', parent.path])).exitCode,
+              0,
+            );
+            addTearDown(() => Process.run('chmod', ['700', parent.path]));
+            try {
+              await parent.list().toList();
+              markTestSkipped('This process can list a mode 000 directory.');
+              return;
+            } on PathAccessException {
+              // The parent is inaccessible.
+            }
+          } else {
+            await parent.rename('${parent.path}-away');
+          }
+          final result = await knowledge.prune(unusedFor: Duration.zero);
+          expect(result.removed.single.directory, gone.index);
+          expect(result.unavailableRoots, [retained.root]);
+          expect(currentGeneration(other.index).existsSync(), isTrue);
+          expect(currentGeneration(kept.index).path, generation.path);
+          expect(await treeBytes(generation), saved);
+          if (denied) {
+            expect(
+              (await Process.run('chmod', ['700', parent.path])).exitCode,
+              0,
+            );
+          } else {
+            await Directory('${parent.path}-away').rename(parent.path);
+          }
+          expect(
+            await knowledge.status(retained),
+            isA<KnowledgeIndexCurrent>(),
+          );
+        },
+        testOn: denied ? '!windows' : null,
+      );
+    }
 
     test('prune deletes indexes of missing roots and unused other '
         'configurations, and keeps the rest', () async {
