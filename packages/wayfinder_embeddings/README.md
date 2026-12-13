@@ -121,8 +121,10 @@ try {
   `KnowledgeIndexIncompatible` (why). `index` returns at once for a current
   index, reports `IndexProgress` (`scanning`, `loading` from before the
   encoder opens, `embedding` with counts, `publishing`) and checks its
-  `WayfinderCancellation` between steps and batches; a cancelled run writes
-  nothing and leaves the current generation. `search` ranks a project's
+  `WayfinderCancellation` after scanning and between batches. Cancellation
+  before publication leaves the current generation in place. Staging and
+  cleanup may still write files. Once the pointer changes, cleanup failures
+  are retried by a later writer and cancellation cannot undo the commit. `search` ranks a project's
   bundles together under one limit; `searchBundle` searches one bundle with
   its own context policy. Both take a `StaleIndexPolicy`: `refuse`, the
   default, refuses a stale index; `serveWhileRefreshing` serves the last
@@ -149,6 +151,10 @@ try {
   for 30 days, the `get` locks of project roots that no longer exist
   (`WayfinderProfileResolver.pruneProjectLocks`), and model downloads
   abandoned a day ago (`EmbeddingModelCache.removeAbandonedDownloads`).
+  Before removing a missing root's index, `prune` confirms the root is absent
+  from its accessible parent. It keeps uncertain roots and reports them in
+  `KnowledgePruneResult.unavailableRoots`, separately from busy indexes.
+  No background collection runs.
 - **Results.** `KnowledgeProjectSearch` and `KnowledgeBundleSearch` carry
   typed `KnowledgeCitation`s (bundle, path, lines, content, concept ID,
   title, type, status, similarity, why the passage is included, and whether

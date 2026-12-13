@@ -264,7 +264,8 @@
       },
       "similarity": 0.009999500037496877,
       "reason": "relationship",
-      "viaPath": "recovery.md"
+      "viaPath": "recovery.md",
+      "relationship": "depends-on"
     },
     {
       "bundle": "shared-kit",

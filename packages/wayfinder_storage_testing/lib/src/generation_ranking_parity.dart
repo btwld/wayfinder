@@ -1,4 +1,3 @@
-import 'dart:convert';
 import 'dart:io';
 import 'dart:typed_data';
 
@@ -6,14 +5,9 @@ import 'package:path/path.dart' as p;
 import 'package:test/test.dart';
 import 'package:wayfinder/project.dart';
 import 'package:wayfinder_embeddings/knowledge_store.dart';
-// The test oracle exercises the library's exhaustive search.
-// ignore: implementation_imports
-import 'package:wayfinder_embeddings/src/okf/knowledge_index.dart';
-// ignore: implementation_imports
-import 'package:wayfinder_embeddings/src/okf/knowledge_snapshot.dart';
-import 'package:wayfinder_embeddings/wayfinder_embeddings.dart';
+import 'package:wayfinder_embeddings/okf_knowledge.dart';
 
-import 'store_support.dart' show currentGeneration;
+import 'store_support.dart' show exhaustiveIndex;
 import 'tracking_generation_format.dart';
 
 /// Registers the regression for near ties and related passages with [format].
@@ -52,42 +46,11 @@ void runGenerationRankingParity(GenerationFormat format) {
       );
       addTearDown(plain.dispose);
       await plain.index(bundle);
-      final reader = await format.open(currentGeneration(built.index));
-      final List<Float32List> vectors;
-      final KnowledgeSnapshot snapshot;
-      try {
-        final record =
-            jsonDecode(await reader.record()) as Map<String, Object?>;
-        snapshot = KnowledgeSnapshot.fromMap(
-          record['snapshot'] as Map<String, Object?>,
-          linkFields: wayfinderLinkFields,
-        );
-        vectors = await reader.vectors();
-      } finally {
-        await reader.close();
-      }
-      final store = MemoryStore();
-      addTearDown(store.close);
-      final embedder = _RankingEmbedder();
-      final index = KnowledgeIndex.fromSnapshot(
-        snapshot: snapshot,
-        store: store,
-        embedder: embedder,
-        includeContext: true,
-        bundleRoot: bundle.root,
-      );
-      await store.replaceChunks(
-        chunks: snapshot.chunks,
-        removeChunkIds: {},
-        embeddings: [
-          for (final (ordinal, chunk) in snapshot.chunks.indexed)
-            Embedding(
-              chunkId: chunk.id,
-              modelName: index.embeddingModelName,
-              source: embedder.sourceName,
-              vector: vectors[ordinal],
-            ),
-        ],
+      final (:index, :snapshot, :vectors) = await exhaustiveIndex(
+        format,
+        built.index,
+        bundle,
+        _RankingEmbedder(),
       );
       final rounded = Float32List.fromList(_RankingEmbedder.query);
       final firstRounded = exactNearestRows(vectors, rounded, 1).single;

@@ -20,3 +20,8 @@ sources:
 Replace application ObjectBox indexes with immutable snapshot/vector generations and an atomically replaced current pointer so readers can use the previous publication during refresh without a writer lock. Each format returns the same exact nearest rows from the eligible set. The plain-file implementation finds them by scanning that set. See [Let storage drivers return the exact nearest rows](let-storage-drivers-return-exact-nearest-rows.md).
 Search exposes refresh/source-change notices and refuses stale snapshots outside refresh, while every index/prune collects expired generations; duplicate storage during staging, rebuilds on upgrade, deferred Windows deletion and filesystem-dependent locking remain costs.
 [Storage and source notices](../../packages/wayfinder_cli/README.md#local-storage) remain operational docs, and [model lookup](../../packages/wayfinder_cli/README.md#embedding-model-lookup) uses explicit override, installed bundle, working/source development models, then verified cache, correcting the former order.
+
+A cancellation before publication leaves the current pointer intact,
+including on a no-change scan. After publication, failed cleanup can be
+retried. Explicit pruning retains roots whose absence cannot be confirmed
+under an accessible parent and reports those separately from busy roots.

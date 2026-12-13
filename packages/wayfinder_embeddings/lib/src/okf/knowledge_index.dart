@@ -19,6 +19,7 @@ import '../models/chunk.dart';
 import '../models/embedding.dart';
 import '../models/search_result.dart';
 import '../storage/base_store.dart';
+import '../storage/embedding_key.dart';
 import '../store/generation_format.dart';
 import '../util/float32.dart';
 import '../util/similarity.dart';
@@ -416,9 +417,11 @@ class KnowledgeIndex {
           .map((chunk) => chunk.id)
           .toSet();
       final model = embeddingModelName;
+      final source = embedder.sourceName;
+      final key = embeddingInputKey(source, model);
       final cached = (await store.getEmbeddingsForChunks(
         ids,
-        source: embedder.sourceName,
+        source: source,
         modelName: model,
       )).map((item) => item.chunkId).toSet();
       final pending = <({Chunk chunk, String text})>[];
@@ -430,10 +433,11 @@ class KnowledgeIndex {
         };
         final text = snapshot.textFor(chunk, includeContext: includeContext);
         final hash = sha256.convert(utf8.encode(text)).toString();
-        if (!cached.contains(chunk.id) || inputHashes[model] != hash) {
+        if (!cached.contains(chunk.id) || inputHashes[key] != hash) {
           pending.add((chunk: chunk, text: text));
         }
-        inputHashes[model] = hash;
+        inputHashes.remove(model); // The legacy key cannot identify a source.
+        inputHashes[key] = hash;
         final updated = chunk.copyWith(
           metadata: {...chunk.metadata, 'okfEmbeddingInputs': inputHashes},
         );
@@ -455,7 +459,7 @@ class KnowledgeIndex {
           vectors.add(
             Embedding(
               chunkId: batch[i].chunk.id,
-              source: embedder.sourceName,
+              source: source,
               modelName: model,
               vector: encoded[i],
             ),

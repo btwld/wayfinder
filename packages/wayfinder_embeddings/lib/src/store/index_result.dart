@@ -177,6 +177,7 @@ final class KnowledgePruneResult {
   const KnowledgePruneResult({
     this.removed = const [],
     this.busy = const [],
+    this.unavailableRoots = const [],
     this.projectLocks = const [],
     this.downloads = const [],
   });
@@ -185,6 +186,10 @@ final class KnowledgePruneResult {
 
   /// Index directories a running command held, left for a later prune.
   final List<String> busy;
+
+  /// Recorded bundle roots whose absence could not be confirmed, e.g.
+  /// because their parent was inaccessible. Their indexes are retained.
+  final List<String> unavailableRoots;
 
   /// The `get` lock files of project roots that no longer exist, deleted.
   final List<String> projectLocks;

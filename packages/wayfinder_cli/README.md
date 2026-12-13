@@ -494,6 +494,8 @@ with project search, `--bundle`, and explicit bundle paths. They do not change
 ranking, write the index, or generate document embeddings. The query is still
 required. These flags are currently available in the CLI; MCP search retains its
 existing query/limit contract.
+Project JSON context now includes `relationship` on typed links, as in
+single-bundle JSON. Strict consumers should allow this optional field.
 
 ## Dense retrieval
 
