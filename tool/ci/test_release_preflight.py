@@ -118,7 +118,8 @@ class SourceCiTest(unittest.TestCase):
             'verify_release_ci', preflight.ROOT / 'tool/ci/verify-release-ci.py')
         module = importlib.util.module_from_spec(spec)
         spec.loader.exec_module(module)
-        for changes in ({'event': 'pull_request'}, {'head_sha': 'other'},
+        for changes in ({'event': 'pull_request'}, {'event': 'workflow_dispatch'},
+                        {'head_sha': 'other'},
                         {'head_branch': 'feature'}, {'conclusion': 'failure'}):
             self.assertEqual(module.verify([ci(**changes)], 'checked-sha',
                                            'btwld/wayfinder').status, 'blocked')

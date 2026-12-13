@@ -139,13 +139,14 @@ def main():
         reports[-1]["counts"] = repeated
 
         recovery = corpus / "recovery.md"
-        original = recovery.read_text()
-        recovery.write_text(original.replace("status: stable", "status: draft"))
+        # Keep the body byte-identical for the metadata-only refresh on Windows.
+        original = recovery.read_bytes()
+        recovery.write_bytes(original.replace(b"status: stable", b"status: draft", 1))
         run("stale-search", "search", corpus, "password", expected=2)
         updated = json.loads(run("metadata-index", "index", corpus, "--output=json").stdout)
         assert updated["embeddedChunks"] == 0
         reports[-1]["counts"] = updated
-        recovery.write_text(recovery.read_text() + "\nUse a backup code when email is unavailable.\n")
+        recovery.write_bytes(recovery.read_bytes() + b"\nUse a backup code when email is unavailable.\n")
         updated = json.loads(run("body-index", "index", corpus, "--output=json").stdout)
         assert updated["embeddedChunks"] == 1
         reports[-1]["counts"] = updated

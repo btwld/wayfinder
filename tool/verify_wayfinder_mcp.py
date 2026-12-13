@@ -189,7 +189,8 @@ def main():
             check("reject-root-override", lambda: server.tool("index", {"bundle": str(temp)}, error=True))
             check("reject-invalid-limit", lambda: server.tool("search", {"query": "x", "limit": 0}, error=True))
             source = corpus / "recovery.md"
-            source.write_text(source.read_text().replace("status: stable", "status: draft"))
+            # Keep source line endings unchanged on every platform.
+            source.write_bytes(originals["recovery.md"].replace(b"status: stable", b"status: draft", 1))
             check("stale-index", lambda: server.tool("search", {"query": "password"}, error=True))
             updated = check("metadata-refresh", lambda: server.tool("index"))
             assert updated["embeddedChunks"] == 0

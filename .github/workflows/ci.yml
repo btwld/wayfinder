@@ -1,6 +1,8 @@
 name: CI
 
 on:
+  # Verify all three native bundles for a commit that passed push/main CI.
+  workflow_dispatch:
   push:
     branches: [main]
   pull_request:
@@ -24,7 +26,11 @@ jobs:
   changes:
     name: Classify changes
     if: github.event_name != 'pull_request' || github.event.pull_request.draft == false
-    runs-on: ubuntu-slim
+    # The manual source gate needs the GitHub CLI.
+    runs-on: ${{ github.event_name == 'workflow_dispatch' && 'ubuntu-latest' || 'ubuntu-slim' }}
+    permissions:
+      contents: read
+      actions: read
     timeout-minutes: 5
     outputs:
       run: ${{ steps.classify.outputs.run }}
@@ -33,7 +39,14 @@ jobs:
         with:
           fetch-depth: 0
           persist-credentials: false
+      - name: Require successful push/main CI for this exact commit
+        if: github.event_name == 'workflow_dispatch'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: python3 tool/ci/verify-release-ci.py
+      # Manual verification runs only the native matrix and archive check.
       - id: classify
+        if: github.event_name != 'workflow_dispatch'
         shell: bash
         env:
           BASE_SHA: ${{ github.event_name == 'pull_request' && github.event.pull_request.base.sha || github.event.before }}
@@ -192,44 +205,66 @@ jobs:
     needs: changes
     if: >-
       needs.changes.result == 'success' &&
-      needs.changes.outputs.run == 'true' &&
+      (github.event_name == 'workflow_dispatch' || needs.changes.outputs.run == 'true') &&
       (github.event_name != 'pull_request' || github.event.pull_request.draft == false)
     timeout-minutes: 45
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-latest]
+        os: ${{ fromJSON(github.event_name == 'workflow_dispatch' && '["ubuntu-latest","macos-15","windows-2025"]' || '["ubuntu-latest"]') }}
         # Minimum-SDK analysis and model-free tests stay in `test` above.
         # Download models and run the full native/bundle pipeline once.
         sdk: [stable]
     runs-on: ${{ matrix.os }}
+    env:
+      PYTHONUTF8: "1"
     defaults:
       run:
         working-directory: packages/wayfinder_embeddings
     steps:
       - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v6
+        with:
+          python-version: "3.13"
+      # The relocated CLI verifier loads sqlite-vec through Python.
+      - name: Check SQLite extension support
+        run: python -c "import sqlite3; sqlite3.connect(':memory:').enable_load_extension(True)"
       - uses: dart-lang/setup-dart@v1
         with:
           sdk: ${{ matrix.sdk }}
       - run: dart pub get
-      # As in the test job: llamadart's native release, keyed exactly.
+      # Start from fresh native downloads for the three-platform check.
       - id: llamadart
+        if: github.event_name != 'workflow_dispatch'
         shell: bash
         working-directory: .
         run: python3 tool/ci/llamadart-native-cache.py
       - uses: actions/cache@v4
+        if: github.event_name != 'workflow_dispatch'
         with:
           path: ${{ steps.llamadart.outputs.path }}
           key: ${{ runner.os }}-${{ runner.arch }}-${{ steps.llamadart.outputs.key }}
       - uses: actions/cache@v4
+        if: github.event_name != 'workflow_dispatch'
         with:
           path: .dart_tool/hooks_runner/shared/sqlite3/build/download-*
           key: ${{ runner.os }}-${{ runner.arch }}-sqlite3-${{ hashFiles('pubspec.lock') }}
           restore-keys: ${{ runner.os }}-${{ runner.arch }}-sqlite3-
       - uses: actions/cache@v4
+        if: github.event_name != 'workflow_dispatch'
         with:
           path: packages/wayfinder_embeddings/models
           key: arctic-xs-q8-a2fe17db11616959ab2235a7727bc7d080becfe77b6ab16671b25866da8ea582
+      - if: runner.os != 'Linux'
+        working-directory: packages/wayfinder
+        run: dart test --concurrency=2 --exclude-tags stress
+      - if: runner.os != 'Linux'
+        working-directory: packages/wayfinder_drift
+        run: dart test --concurrency=2
+      - if: runner.os != 'Linux'
+        run: dart test --concurrency=2 --exclude-tags native
       - run: dart run tool/prepare_model.dart
       # The explicit requirement flag makes missing inference prerequisites fail.
       - run: dart test --concurrency=2 --tags native
@@ -239,10 +274,10 @@ jobs:
         working-directory: packages/wayfinder_cli
       - run: dart run tool/build_wayfinder.dart --offline
         working-directory: .
-      - run: python3 tool/verify_wayfinder.py build/wayfinder/bundle --output="$RUNNER_TEMP/wayfinder-native.json"
+      - run: python tool/verify_wayfinder.py build/wayfinder/bundle --output="$RUNNER_TEMP/wayfinder-native.json"
         shell: bash
         working-directory: .
-      - run: python3 tool/verify_wayfinder_mcp.py build/wayfinder/bundle --output="$RUNNER_TEMP/wayfinder-mcp.json"
+      - run: python tool/verify_wayfinder_mcp.py build/wayfinder/bundle --output="$RUNNER_TEMP/wayfinder-mcp.json"
         shell: bash
         working-directory: .
       - run: dart run tool/evaluate_knowledge_cases.dart "$RUNNER_TEMP/knowledge-cases.json"
@@ -309,12 +344,12 @@ jobs:
             Windows-X64) platform=windows-x64 ;;
             *) echo "Unsupported release platform" >&2; exit 1 ;;
           esac
-          python3 tool/package_wayfinder.py build/wayfinder/bundle "build/wayfinder-$platform.tar.gz"
+          python tool/package_wayfinder.py build/wayfinder/bundle "build/wayfinder-$platform.tar.gz"
       - name: Verify POSIX installation without Dart
         if: matrix.sdk == 'stable' && runner.os != 'Windows'
         shell: bash
         working-directory: .
-        run: python3 tool/verify_installer.py build/wayfinder-*.tar.gz
+        run: python tool/verify_installer.py build/wayfinder-*.tar.gz
       - name: Verify Windows installation without Dart
         if: matrix.sdk == 'stable' && runner.os == 'Windows'
         shell: pwsh
@@ -325,6 +360,7 @@ jobs:
         with:
           name: wayfinder-native-${{ runner.os }}-${{ runner.arch }}
           path: build/wayfinder-*.tar.gz*
+          if-no-files-found: error
       - uses: actions/upload-artifact@v7
         if: ${{ !cancelled() }}
         with:
@@ -338,6 +374,28 @@ jobs:
             ${{ runner.temp }}/okf-drift.json
             ${{ runner.temp }}/comparison-development.json
             ${{ runner.temp }}/comparison-test.json
+
+  verify-archives:
+    needs: native-retrieval
+    if: github.event_name == 'workflow_dispatch'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      # Only artifacts produced by this run, after all three installer checks.
+      - uses: actions/download-artifact@v8
+        with:
+          pattern: wayfinder-native-*
+          merge-multiple: true
+          path: build/distribution
+      - run: python3 tool/ci/verify-distribution.py build/distribution
+      - uses: actions/upload-artifact@v7
+        with:
+          name: wayfinder-distribution
+          path: build/distribution
+          if-no-files-found: error
 
   native-objectbox:
     needs: changes
@@ -412,7 +470,9 @@ jobs:
   # and this is the job that reads Markdown.
   knowledge:
     name: Knowledge bundle and links
-    if: github.event_name != 'pull_request' || github.event.pull_request.draft == false
+    if: >-
+      github.event_name != 'workflow_dispatch' &&
+      (github.event_name != 'pull_request' || github.event.pull_request.draft == false)
     runs-on: ubuntu-latest
     timeout-minutes: 15
     steps:
@@ -444,6 +504,7 @@ jobs:
     if: >-
       always() &&
       !cancelled() &&
+      github.event_name != 'workflow_dispatch' &&
       (github.event_name != 'pull_request' || github.event.pull_request.draft == false)
     runs-on: ubuntu-slim
     timeout-minutes: 5

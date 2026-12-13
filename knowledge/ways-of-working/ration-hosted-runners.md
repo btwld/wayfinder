@@ -1,7 +1,7 @@
 ---
 type: Decision
 title: Ration hosted runners
-description: Linux-only source tests, paused native distribution, zero jobs on a draft, heavy jobs skipped on a non-code diff, and the always-on knowledge job.
+description: Automatic Linux checks, manual three-platform verification, paused native distribution, draft and non-code skips, and the knowledge job.
 status: stable
 generated:
   by: claude-code/opus-5-5
@@ -14,10 +14,13 @@ sources:
 
 # Decision
 
-Source tests and native artifact verification currently run on Linux only to
-limit compute usage; their macOS and Windows jobs are paused. Native
-distribution is also paused because its release contract requires all three
-platform archives; pub.dev publishing and Linux verification remain available.
+Automatic source and native checks run on Linux to limit compute usage.
+Manually dispatch **CI** to verify native sources and archives on Linux x64,
+macOS ARM64 and Windows x64 together.
+The dispatch checks for successful push/main CI on the exact commit before
+scheduling the matrix. It skips the regular workspace, release-tool,
+ObjectBox and knowledge jobs. Native distribution remains paused.
+See [Release Wayfinder](release-wayfinder.md#native-distribution).
 The separate installer-script workflow checks PowerShell 7 and Windows
 PowerShell 5.1 on installer pull requests. Public installer verification runs
 automatically on Linux and supports manual macOS/Windows smoke tests against
@@ -43,3 +46,8 @@ job stay on `ubuntu-latest`.
 No pull request schedules a `macos-*` runner. macOS and Windows public-install
 coverage is the manual dispatch added in #170. The workflow selects that
 runner only for `workflow_dispatch`.
+
+# Rejected
+
+* Pausing macOS and Windows native verification left no way to check all
+  three new archives together before a release.

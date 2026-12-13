@@ -293,6 +293,10 @@ class WorkflowContractTest(unittest.TestCase):
                 for job in jobs:
                     header = _job_section(text, f'{job}:').split('\n    steps:', 1)[0]
                     self.assertIn('if:', header, job)
+                    if name == 'ci.yml' and job == 'verify-archives':
+                        self.assertIn("\n    if: github.event_name == 'workflow_dispatch'\n",
+                                      header)
+                        continue
                     self.assertIn(
                         'github.event.pull_request.draft == false', header, job)
         source = (ROOT / 'tool/ci/classify_changes.py').read_text(encoding='utf-8')
@@ -308,7 +312,13 @@ class WorkflowContractTest(unittest.TestCase):
         for name, heavy in expectations.items():
             text = (ROOT / '.github/workflows' / name).read_text(encoding='utf-8')
             with self.subTest(workflow=name):
-                self.assertGreaterEqual(text.count('runs-on: ubuntu-slim'), 2)
+                self.assertIn('runs-on: ubuntu-slim', _job_section(text, 'required-checks:'))
+                classifier = _job_section(text, 'changes:')
+                if name == 'ci.yml':
+                    self.assertIn("runs-on: ${{ github.event_name == 'workflow_dispatch' "
+                                  "&& 'ubuntu-latest' || 'ubuntu-slim' }}", classifier)
+                else:
+                    self.assertIn('runs-on: ubuntu-slim', classifier)
                 for job in heavy:
                     section = _job_section(text, job)
                     self.assertIn('needs.changes.outputs.run', section)
@@ -358,10 +368,44 @@ class WorkflowContractTest(unittest.TestCase):
 
     def test_distribution_stays_standard_ubuntu_without_pull_requests(self):
         text = (ROOT / '.github/workflows/distribute-wayfinder.yml').read_text(encoding='utf-8')
+        self.assertIn('if: ${{ false }}', _job_section(text, 'prepare:'))
         self.assertNotIn('pull_request:', text)
         self.assertIn('cancel-in-progress: false', text)
         self.assertNotIn('ubuntu-slim', text)
         self.assertNotIn('macos', text.casefold())
+
+    def test_manual_native_verification_requires_main_ci_and_same_run_archives(self):
+        ci = (ROOT / '.github/workflows/ci.yml').read_text(encoding='utf-8')
+        self.assertIn('\n  workflow_dispatch:\n', ci)
+        self.assertNotIn(': write', ci)
+        changes = _job_section(ci, 'changes:')
+        self.assertIn('actions: read', changes)
+        self.assertIn("if: github.event_name == 'workflow_dispatch'", changes)
+        self.assertIn('run: python3 tool/ci/verify-release-ci.py', changes)
+        self.assertIn("- id: classify\n        if: github.event_name != 'workflow_dispatch'",
+                      changes)
+        native = _job_section(ci, 'native-retrieval:')
+        self.assertIn('needs: changes', native)
+        self.assertIn("needs.changes.result == 'success' &&", native)
+        self.assertIn("(github.event_name == 'workflow_dispatch' || "
+                      "needs.changes.outputs.run == 'true')", native)
+        self.assertIn('dart test --concurrency=2 --exclude-tags stress', native)
+        self.assertIn('dart test --concurrency=2 --exclude-tags native', native)
+        self.assertIn("os: ${{ fromJSON(github.event_name == 'workflow_dispatch' && "
+                      """'["ubuntu-latest","macos-15","windows-2025"]' || '["ubuntu-latest"]') }}""",
+                      native)
+        for runner, platform in [('Linux-X64', 'linux-x64'), ('macOS-ARM64', 'macos-arm64'),
+                                 ('Windows-X64', 'windows-x64')]:
+            self.assertIn(f'{runner}) platform={platform} ;;', native)
+        upload = native.index('name: wayfinder-native-${{ runner.os }}-${{ runner.arch }}')
+        for command in ('python tool/verify_installer.py', './tool/verify_installer.ps1'):
+            self.assertLess(native.index(command), upload)
+        archives = _job_section(ci, 'verify-archives:')
+        self.assertIn('needs: native-retrieval', archives)
+        self.assertIn('pattern: wayfinder-native-*', archives)
+        self.assertNotIn('run-id:', archives)
+        self.assertLess(archives.index('python3 tool/ci/verify-distribution.py build/distribution'),
+                        archives.index('name: wayfinder-distribution'))
 
     def test_native_selection_retains_full_lock_stress_and_bundle_gates(self):
         ci = (ROOT / '.github/workflows/ci.yml').read_text(encoding='utf-8')
@@ -378,8 +422,8 @@ class WorkflowContractTest(unittest.TestCase):
         for command in (
             'dart run tool/prepare_model.dart',
             'dart run tool/build_wayfinder.dart --offline',
-            'python3 tool/verify_wayfinder.py',
-            'python3 tool/verify_wayfinder_mcp.py',
+            'python tool/verify_wayfinder.py',
+            'python tool/verify_wayfinder_mcp.py',
             'dart run tool/evaluate_knowledge_cases.dart',
             '--split=development,held_out',
             '--baseline=fixtures/benchmarks/okf_retrieval_baseline.json',
@@ -388,7 +432,7 @@ class WorkflowContractTest(unittest.TestCase):
             '--baseline=fixtures/benchmarks/embedding_comparison_baseline.json',
             'dart run tool/build_wayfinder_embeddings.dart --offline',
             '--embedders=dense --store=memory',
-            'python3 tool/verify_installer.py',
+            'python tool/verify_installer.py',
         ):
             self.assertIn(command, native, command)
         self.assertNotIn('objectbox:install', native)
