@@ -52,7 +52,12 @@ void main() {
         await reader.close();
       }
       expect(await file.readAsBytes(), before);
-      expect(staged.listSync().map((entry) => p.basename(entry.path)), [
+      // On Windows, listing a long directory needs its extended name even
+      // when dart:io can already read the file at its ordinary path.
+      final directory = Platform.isWindows
+          ? Directory(windowsGenerationPath(staged.absolute.path))
+          : staged;
+      expect(directory.listSync().map((entry) => p.basename(entry.path)), [
         format.marker,
       ]);
     },
