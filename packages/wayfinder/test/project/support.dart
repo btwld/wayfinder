@@ -83,6 +83,9 @@ Future<({Directory source, Directory project, Directory data})> bitwildProject(
   await Directory(p.join(project.path, 'knowledge')).create();
   if (sourceFiles == null) {
     await fixtureGit(source.path, ['init', '-q']);
+    // Commits in the seed and its copies must not start background jobs
+    // that remove objects/maintenance.lock during a byte-for-byte snapshot.
+    await fixtureGit(source.path, ['config', 'maintenance.auto', 'false']);
     await fixtureGit(source.path, [
       'config',
       'user.email',
