@@ -10,13 +10,15 @@ Iterable<({int line, String text})> matchingTableCells(
   if (!document.body.contains('|')) return const [];
   final lines = document.body.split('\n').map(md.Line.new).toList();
   final tables = _TableCells(lines, document.bodyStartLine!, literal);
-  final markdown = md.Document(
-    extensionSet: md.ExtensionSet([
-      for (final syntax in md.ExtensionSet.gitHubFlavored.blockSyntaxes)
-        syntax is md.TableSyntax ? tables : syntax,
-    ], const []),
+  final parser = md.BlockParser(
+    lines,
+    md.Document(extensionSet: md.ExtensionSet.gitHubFlavored),
   );
-  md.BlockParser(lines, markdown).parseLines();
+  // Only intercept tables at the top level. Give other block starters
+  // (lists, code, HTML, headings, etc.) precedence over a possible header.
+  final rules = parser.blockSyntaxes..removeWhere((s) => s is md.TableSyntax);
+  rules.insert(rules.indexWhere((s) => s is md.ParagraphSyntax), tables);
+  parser.parseLines();
   return tables.matches;
 }
 
@@ -30,29 +32,13 @@ final class _TableCells extends md.TableSyntax {
 
   int _cursor = 0;
 
-  // GFM tables run before standard blocks. Give these starters precedence
-  // so a list item or heading containing a pipe cannot become a table header.
-  static const _blockStarters = [
-    md.CodeBlockSyntax(),
-    md.HeaderSyntax(),
-    md.BlockquoteSyntax(),
-    md.UnorderedListSyntax(),
-    md.OrderedListSyntax(),
-  ];
-
-  @override
-  bool canParse(md.BlockParser parser) =>
-      super.canParse(parser) &&
-      !_blockStarters.any((syntax) => syntax.canParse(parser));
-
   @override
   md.Node? parse(md.BlockParser parser) {
     final header = parser.current;
     final table = super.parse(parser);
-    // Nested blocks parse a separate, rewritten line list. Only cite rows
-    // from the original lines. Find the header by identity in one forward
-    // pass, then skip it and the delimiter, one line each.
-    if (!identical(parser.lines, lines) || table is! md.Element) return table;
+    if (table is! md.Element) return table;
+    // Locate headers by identity in one forward pass, then skip the
+    // header and delimiter to cite the original body lines.
     _cursor = lines.indexOf(header, _cursor) + 2;
     for (final section in table.children!.whereType<md.Element>()) {
       if (section.tag != 'tbody') continue;

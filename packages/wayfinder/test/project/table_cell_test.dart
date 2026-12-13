@@ -85,6 +85,8 @@ void main() {
       '- Name | Value\n  --- | ---\n  A3 | 5',
       '1. Name | Value\n   --- | ---\n   A3 | 5',
       '# Name | Value\n--- | ---\nA3 | 5',
+      '<div> header | Value\n--- | ---\nA3 | 5\n</div>',
+      '[^note]: Name | Value\n   --- | ---\n   A3 | 5',
       '> Name | Value\n--- | ---\nA3 | 5',
     ]) {
       final document = OkfDocument.parse(source);
