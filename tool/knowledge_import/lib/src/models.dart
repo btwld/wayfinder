@@ -49,11 +49,7 @@ final class SourceManifest {
       }
       if (source.adapter.trim().isEmpty)
         throw FormatException('Source ${source.id} needs an adapter.');
-      for (final path in source.paths) {
-        if (isUnsafeRelativePath(path)) {
-          throw FormatException('Unsafe source path in ${source.id}: $path');
-        }
-      }
+      _validateSourcePaths(source.id, source.paths);
     }
   }
 }
@@ -86,16 +82,6 @@ final class SourceSpec {
   final List<String> paths;
   final bool enabled;
   final String? licenseEvidence;
-
-  Map<String, Object?> toJson() => {
-    'id': id,
-    'repository': repository,
-    'ref': ref,
-    'adapter': adapter,
-    'paths': paths,
-    'enabled': enabled,
-    if (licenseEvidence != null) 'license_evidence': licenseEvidence,
-  };
 }
 
 final class SourceFileLock {
@@ -213,18 +199,12 @@ final class SourceLockDocument {
       if (!isSourceCommit(source.commit)) {
         throw FormatException('Invalid commit for ${source.id}.');
       }
-      final paths = <String>{};
+      _validateSourcePaths(
+        source.id,
+        source.files.map((file) => file.path),
+        locked: true,
+      );
       for (final file in source.files) {
-        if (isUnsafeRelativePath(file.path)) {
-          throw FormatException(
-            'Unsafe locked source path: ${source.id}:${file.path}',
-          );
-        }
-        if (!paths.add(file.path)) {
-          throw FormatException(
-            'Duplicate locked source path: ${source.id}:${file.path}',
-          );
-        }
         if (file.bytes < 0 ||
             !RegExp(r'^[0-9a-f]{64}$').hasMatch(file.sha256)) {
           throw FormatException(
@@ -245,6 +225,23 @@ final class SourceLockDocument {
     'resolved_at': resolvedAt,
     'sources': sources.map((source) => source.toJson()).toList(growable: false),
   };
+}
+
+void _validateSourcePaths(
+  String id,
+  Iterable<String> paths, {
+  bool locked = false,
+}) {
+  final seen = <String>{};
+  final label = locked ? 'locked source path' : 'source path';
+  for (final path in paths) {
+    if (isUnsafeRelativePath(path)) {
+      throw FormatException('Unsafe $label: $id:$path');
+    }
+    if (!seen.add(path)) {
+      throw FormatException('Duplicate $label: $id:$path');
+    }
+  }
 }
 
 bool isSourceCommit(String value) => RegExp(r'^[0-9a-f]{40}$').hasMatch(value);
