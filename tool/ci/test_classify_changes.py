@@ -407,6 +407,16 @@ class WorkflowContractTest(unittest.TestCase):
         self.assertLess(archives.index('python3 tool/ci/verify-distribution.py build/distribution'),
                         archives.index('name: wayfinder-distribution'))
 
+    def test_native_verifier_uses_extension_capable_python(self):
+        ci = (ROOT / '.github/workflows/ci.yml').read_text(encoding='utf-8')
+        native = _job_section(ci, 'native-retrieval:')
+        self.assertIn("uses: actions/setup-python@v6\n        if: runner.os != 'macOS'", native)
+        self.assertIn("if: runner.os == 'macOS'", native)
+        prefix = native.index('$(brew --prefix python@3.13)/libexec/bin')
+        check = native.index('enable_load_extension(True)')
+        self.assertIn('$GITHUB_PATH', native[prefix:check])
+        self.assertLess(check, native.index('dart pub get'))
+
     def test_native_selection_retains_full_lock_stress_and_bundle_gates(self):
         ci = (ROOT / '.github/workflows/ci.yml').read_text(encoding='utf-8')
         matrix = _job_section(ci, 'test:')
