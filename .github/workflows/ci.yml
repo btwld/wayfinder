@@ -319,14 +319,15 @@ jobs:
         run: dart run tool/build_wayfinder.dart --offline
         working-directory: .
       - run: python tool/verify_wayfinder.py build/wayfinder/bundle --output="$RUNNER_TEMP/wayfinder-native.json"
-        if: ${{ !cancelled() && steps.bundle.outcome == 'success' }}
+        if: success() || (!cancelled() && github.event_name == 'workflow_dispatch' && steps.bundle.outcome == 'success')
         shell: bash
         working-directory: .
       - run: python tool/verify_wayfinder_mcp.py build/wayfinder/bundle --output="$RUNNER_TEMP/wayfinder-mcp.json"
-        if: ${{ !cancelled() && steps.bundle.outcome == 'success' }}
+        if: success() || (!cancelled() && github.event_name == 'workflow_dispatch' && steps.bundle.outcome == 'success')
         shell: bash
         working-directory: .
       - id: knowledge-cases
+        if: success() || (!cancelled() && github.event_name == 'workflow_dispatch' && steps.source.outcome == 'success')
         run: dart run tool/evaluate_knowledge_cases.dart "$RUNNER_TEMP/knowledge-cases.json"
         env:
           LLAMADART_BACKEND_MODULE_DIR: ${{ steps.windows-llama.outputs.modules }}
@@ -334,6 +335,7 @@ jobs:
       # Memory gates every OKF run against the baseline. Drift and ObjectBox
       # run only findSimilar, gated against the same values and exact ranking.
       - name: Gate OKF retrieval on the memory store
+        if: success() || (!cancelled() && github.event_name == 'workflow_dispatch' && steps.knowledge-cases.outcome == 'success')
         env:
           LLAMADART_BACKEND_MODULE_DIR: ${{ steps.windows-llama.outputs.modules }}
         shell: bash
@@ -369,12 +371,6 @@ jobs:
               --output="$RUNNER_TEMP/comparison-$split.json" || status=1
           done
           exit "$status"
-      - name: Capture the synthetic OKF vectors at default and fixed thread counts
-        if: ${{ !cancelled() && inputs.diagnostics && runner.os != 'Windows' && steps.knowledge-cases.outcome == 'success' }}
-        shell: bash
-        run: |
-          dart run ../../tool/ci/export_okf_vectors.dart "$RUNNER_TEMP/okf-vectors.json"
-          dart run ../../tool/ci/export_okf_vectors.dart "$RUNNER_TEMP/okf-single.json" --single-thread
       - run: dart run tool/build_wayfinder_embeddings.dart --offline
       - name: Run relocated native bundle against the judged corpus
         shell: bash
@@ -395,6 +391,12 @@ jobs:
             --output="$RUNNER_TEMP/retrieval-results" \
             --baseline-metrics="$GITHUB_WORKSPACE/packages/wayfinder_embeddings/fixtures/benchmarks/dense_metrics_baseline.json" \
             --metrics-output="$RUNNER_TEMP/retrieval-metrics.json"
+      - name: Capture the synthetic OKF vectors at default and fixed thread counts
+        if: ${{ !cancelled() && inputs.diagnostics && runner.os != 'Windows' && steps.knowledge-cases.outcome == 'success' }}
+        shell: bash
+        run: |
+          dart run ../../tool/ci/export_okf_vectors.dart "$RUNNER_TEMP/okf-vectors.json"
+          dart run ../../tool/ci/export_okf_vectors.dart "$RUNNER_TEMP/okf-single.json" --single-thread
       - name: Archive the complete native application bundle
         if: matrix.sdk == 'stable'
         shell: bash

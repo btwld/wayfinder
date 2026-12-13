@@ -42,16 +42,25 @@ Future<void> main() async {
     }
   } finally {
     // Defer all lookups until after inference so they cannot affect loading.
-    stdout.writeln(
-      'Devices in the ggml asset staged by Dart: ${_assetDevices()}',
-    );
+    _reportDevices('Dart asset', _assetDevices);
     final path = p.join(modules, 'ggml.dll');
     if (File(path).existsSync()) {
-      final count = DynamicLibrary.open(path)
-          .lookupFunction<Size Function(), int Function()>(
-            'ggml_backend_dev_count',
-          );
-      stdout.writeln('Devices in $path: ${count()}');
+      _reportDevices(
+        path,
+        () => DynamicLibrary.open(path)
+            .lookupFunction<Size Function(), int Function()>(
+              'ggml_backend_dev_count',
+            )(),
+      );
     }
+  }
+}
+
+// A missing symbol must not mask the model exception or the other count.
+void _reportDevices(String source, int Function() count) {
+  try {
+    stdout.writeln('Devices in $source: ${count()}');
+  } catch (error) {
+    stderr.writeln('Cannot inspect $source: $error');
   }
 }

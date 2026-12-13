@@ -425,9 +425,11 @@ class WorkflowContractTest(unittest.TestCase):
         self.assertIn('id: bundle', build)
         self.assertIn(f"{manual} && steps.model.outcome == 'success')", build)
         for command in ('python tool/verify_wayfinder.py', 'python tool/verify_wayfinder_mcp.py'):
-            self.assertIn("!cancelled() && steps.bundle.outcome == 'success'", step(command))
-        self.assertIn('id: knowledge-cases', step('dart run tool/evaluate_knowledge_cases.dart'))
-        for command in ('--stores=drift', 'dart run tool/benchmark_retrieval.dart'):
+            self.assertIn(f"{manual} && steps.bundle.outcome == 'success')", step(command))
+        cases = step('dart run tool/evaluate_knowledge_cases.dart')
+        self.assertIn('id: knowledge-cases', cases)
+        self.assertIn(f"{manual} && steps.source.outcome == 'success')", cases)
+        for command in ('okf-memory.json"', '--stores=drift', 'dart run tool/benchmark_retrieval.dart'):
             self.assertIn(f"{manual} && steps.knowledge-cases.outcome == 'success')", step(command))
         for command in ('python tool/package_wayfinder.py', 'name: wayfinder-native-'):
             self.assertIn("if: matrix.sdk == 'stable'\n", step(command))
