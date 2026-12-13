@@ -261,16 +261,20 @@ each validation report retains its own gate and `exit_code`.
 positional argument, a nonblank `WAYFINDER_KNOWLEDGE_DIR` also selects one
 explicit bundle. Unset that variable to search all configured bundles. The
 process serves stdio; stdout is reserved for JSON-RPC.
-The tools are `validate` and `index` (no arguments), `search` with a required
-`query` and optional `limit` (1–100, default 5), and `graph` with optional
-`types`, `path_prefixes` and `resolutions`. `validate`, `index`, and `graph`
-return the same JSON as the commands (wrapped per bundle for project
-validate/graph), while `search` returns Markdown matching CLI text search, in
-one text content block. Validation also includes the command's `exit_code`,
-findings, diagnostics and gate without treating a
-completed report as a tool error. `graph` returns the versioned OKF graph JSON
-(`schema_version: "1"`). Mermaid and DOT remain CLI text for an external
-preview.
+Five tools are available.
+
+- `validate` and `index` take no arguments. They return JSON with one report
+  per project bundle, or the selected bundle's result directly. Validation
+  findings and the gate are part of a completed report.
+- `search` takes `query`, an optional `limit` (1–100, default 5) and optional
+  `statuses` and `includeCoverage`. It returns one Markdown text block.
+- `query` takes a live query or a saved ID. It returns top-level `rows` or
+  `groups`, totals and a single page across bundles.
+- `graph` accepts `types`, `path_prefixes` and `resolutions`. It returns
+  versioned graph JSON per bundle. Mermaid and DOT are CLI formats.
+
+For invalid tool arguments, check the [MCP error behavior by protocol
+version](../../docs/queries.md#mcp-and-dart).
 
 Use `index` explicitly before the first search and after source edits. It saves
 document embeddings in the same local app-data directory used by the CLI.
@@ -511,8 +515,13 @@ filters. Empty filter values are errors.
 Filters apply before ranking and also constrain relationship context. They work
 with project search, `--bundle`, and explicit bundle paths. They do not change
 ranking, write the index, or generate document embeddings. The query is still
-required. These flags are currently available in the CLI; MCP search retains its
-existing query/limit contract.
+required. For MCP, pass a nonempty list of distinct statuses such as
+`"statuses":["stable"]` to filter by effective status before ranking. Omit
+it to retain historical matches. The other metadata flags are CLI options.
+`"includeCoverage":true` appends the count of visible assets excluded from
+the served index per bundle, or `unknown` if unavailable. The report names
+up to ten bundles, without listing assets. During refresh, counts describe
+the previous generation. Coverage is independent of status filtering.
 Project JSON context now includes `relationship` on typed links, as in
 single-bundle JSON. Strict consumers should allow this optional field.
 

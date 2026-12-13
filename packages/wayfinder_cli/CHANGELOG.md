@@ -5,7 +5,8 @@
   changes after amend. `--force` affects only the MCP server entry.
 - Report machine-readable validation and query usage errors. Combining
   `update --check` with an explicit version now returns exit 2.
-- Strict project JSON consumers should allow
+- MCP search accepts optional `statuses` and `includeCoverage`. Default
+  Markdown is unchanged. Strict project JSON consumers should allow
   `relationship` on typed context links.
 - Add `wayfinder prune --dry-run [--output text|json]` to inspect Profile
   mirrors and clone staging offline. The command requires a dry run, skips
