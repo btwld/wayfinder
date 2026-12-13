@@ -90,7 +90,7 @@ jobs:
           path: build/distribution
       - uses: dart-lang/setup-dart@v1
         with:
-          sdk: '3.11.0'
+          sdk: '3.13.0'
       - run: dart pub -C tool/release get --enforce-lockfile
       - name: Publish native archives in Wayfinder
         env:

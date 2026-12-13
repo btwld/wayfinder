@@ -76,15 +76,24 @@ not the judgment a skill asks for.
 
 # Formatting and documentation
 
-Use Dart 3.11.0 or later. **Format with stable**, which defines CI's canonical
-style; the floor SDK can format differently and is used for analysis/tests only.
-Release-tool changes
-also run `tool/release/` checks. Example validation covers conformance; review
+Use Dart 3.11.0 or later for the workspace. **Format with stable**, which
+defines CI's canonical style. The minimum SDK can format differently, so use
+it only for analysis and tests. Example validation covers conformance. Review
 skill judgment separately. See [releasing](release-wayfinder.md) for publication/binaries.
+
+The standalone release tool requires Dart 3.13.0 or later for `cli_pkg` 2.16.1.
+The `release-tool` CI job checks Dart 3.13.0 (the native distribution SDK)
+and stable. For release-tool changes, run these checks from the repository
+root on both SDKs. The tests list the available tasks without deploying anything.
+
+```sh
+dart pub -C tool/release get --enforce-lockfile
+(cd tool/release && dart analyze --fatal-infos && dart run test)
+```
 
 # CI lanes
 
-The `test` matrix analyzes all packages and runs model-free tests plus the
+The `test` matrix analyzes workspace packages and runs model-free tests plus the
 full core lock stress on Dart 3.11.0 and stable. The stable-only
 `native-retrieval` and `native-objectbox` jobs run model and store integration.
 The retrieval job keeps retrieval quality, relocated bundles and installer

@@ -1,5 +1,9 @@
 # Knowledge Log
 
+## 2026-12-13
+
+* **Update**: [Run the contributor checks](ways-of-working/run-contributor-checks.md) Check the standalone release tool on Dart 3.13.0 and stable while retaining the Dart 3.11.0 workspace floor.
+
 ## 2026-12-12
 
 * **Update**: [Release Wayfinder](ways-of-working/release-wayfinder.md) Separate hosted publication from the paused three-platform distribution steps.

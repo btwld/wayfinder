@@ -149,19 +149,6 @@ jobs:
       - if: matrix.os == 'ubuntu-latest' && matrix.sdk == 'stable'
         run: dart pub publish --dry-run
         working-directory: packages/wayfinder
-      # The release tool runs on Dart 3.11.0 in distribute-wayfinder.yml, so its
-      # analysis and tests run on that leg. Its pinned cli_pkg rejects
-      # architectures that newer SDKs add, such as arm64e in Dart 3.14.
-      - if: matrix.os == 'ubuntu-latest' && matrix.sdk == 'stable'
-        run: dart format --output=none --set-exit-if-changed .
-        working-directory: tool/release
-      - if: matrix.os == 'ubuntu-latest' && matrix.sdk == '3.11.0'
-        run: dart pub -C tool/release get --enforce-lockfile
-      - if: matrix.os == 'ubuntu-latest' && matrix.sdk == '3.11.0'
-        working-directory: tool/release
-        run: |
-          dart analyze --fatal-infos
-          dart run test
       - if: matrix.os == 'ubuntu-latest' && matrix.sdk == 'stable'
         run: dart pub get --enforce-lockfile
         working-directory: tool/knowledge_import
@@ -171,6 +158,35 @@ jobs:
           dart format --output=none --set-exit-if-changed .
           dart analyze --fatal-infos
           dart test
+
+  release-tool:
+    needs: changes
+    if: >-
+      needs.changes.result == 'success' &&
+      needs.changes.outputs.run == 'true' &&
+      (github.event_name != 'pull_request' || github.event.pull_request.draft == false)
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    strategy:
+      fail-fast: false
+      matrix:
+        # The tool's minimum SDK matches distribute-wayfinder.yml.
+        sdk: ["3.13.0", stable]
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: dart-lang/setup-dart@v1
+        with:
+          sdk: ${{ matrix.sdk }}
+      - run: dart pub -C tool/release get --enforce-lockfile
+      - if: matrix.sdk == 'stable'
+        run: dart format --output=none --set-exit-if-changed .
+        working-directory: tool/release
+      - working-directory: tool/release
+        run: |
+          dart analyze --fatal-infos
+          dart run test
 
   native-retrieval:
     needs: changes
@@ -424,7 +440,7 @@ jobs:
 
   required-checks:
     name: Required checks
-    needs: [changes, test, native-retrieval, native-objectbox, knowledge]
+    needs: [changes, test, release-tool, native-retrieval, native-objectbox, knowledge]
     if: >-
       always() &&
       !cancelled() &&
@@ -439,7 +455,7 @@ jobs:
         env:
           CHANGES: ${{ needs.changes.result }}
           RUN: ${{ needs.changes.outputs.run }}
-          RESULTS: test=${{ needs.test.result }},native-retrieval=${{ needs.native-retrieval.result }},native-objectbox=${{ needs.native-objectbox.result }},knowledge=${{ needs.knowledge.result }}
+          RESULTS: test=${{ needs.test.result }},release-tool=${{ needs.release-tool.result }},native-retrieval=${{ needs.native-retrieval.result }},native-objectbox=${{ needs.native-objectbox.result }},knowledge=${{ needs.knowledge.result }}
           ALWAYS_RUN: knowledge
         run: python3 tool/ci/classify_changes.py --require
 

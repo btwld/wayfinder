@@ -217,7 +217,7 @@ class RequiredCheckTest(unittest.TestCase):
         for run in (None, '', 'ture', 'False', 'false ', 'true', 'false'):
             with self.subTest(run=run):
                 env = dict(os.environ, CHANGES='success', MAY_SKIP='', ALWAYS_RUN='knowledge',
-                           RESULTS='test=skipped,native-retrieval=skipped,'
+                           RESULTS='test=skipped,release-tool=skipped,native-retrieval=skipped,'
                                    'native-objectbox=skipped,knowledge=success')
                 if run is None:
                     env.pop('RUN', None)
@@ -301,7 +301,7 @@ class WorkflowContractTest(unittest.TestCase):
 
     def test_heavy_jobs_skip_drafts_and_light_jobs_use_ubuntu_slim(self):
         expectations = {
-            'ci.yml': ('test:', 'native-retrieval:', 'native-objectbox:'),
+            'ci.yml': ('test:', 'release-tool:', 'native-retrieval:', 'native-objectbox:'),
             'installer-scripts.yml': ('posix:', 'windows:'),
             'verify-public-install.yml': ('install:',),
         }
@@ -405,8 +405,9 @@ class WorkflowContractTest(unittest.TestCase):
             objectbox)
         required = _job_section(ci, 'required-checks:')
         self.assertIn(
-            'needs: [changes, test, native-retrieval, native-objectbox, knowledge]',
+            'needs: [changes, test, release-tool, native-retrieval, native-objectbox, knowledge]',
             required)
+        self.assertIn('release-tool=${{ needs.release-tool.result }}', required)
         self.assertIn('native-objectbox=${{ needs.native-objectbox.result }}', required)
 
 
