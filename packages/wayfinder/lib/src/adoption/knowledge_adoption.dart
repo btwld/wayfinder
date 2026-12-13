@@ -458,6 +458,7 @@ final class KnowledgeAdoption {
       request,
       conflicts,
     );
+    final targets = resolution.skillTargets;
     final files = <AdoptionFile>[
       for (final MapEntry(:key, :value) in bundleFiles.entries)
         _file(
@@ -488,6 +489,7 @@ final class KnowledgeAdoption {
           projectRoot,
           resolution.plan.packages[id]!,
           resolution.skillFiles[id]!,
+          targets,
         ),
       ?gitignore,
     ];
@@ -554,9 +556,10 @@ final class KnowledgeAdoption {
   /// host step's `done`, since the host's writes are then in place and
   /// adoption cannot undo them.
   ///
-  /// When a step fails, the steps before it are undone in reverse order and
-  /// [KnowledgeAdoptionException] reports each step, so the project holds no
-  /// partial bundle unless a step reports `undo-failed`. Validation runs
+  /// When a step fails, the steps before it are undone in reverse order.
+  /// Undo leaves changed files and unexpected content in place, including
+  /// skill backups it cannot restore. [KnowledgeAdoptionException] names
+  /// the affected paths and reports those steps as `undo-failed`. Validation runs
   /// last, after the lock is released, and undoes nothing: a gate other
   /// than `PASS` returns a result that is not
   /// [KnowledgeAdoptionResult.complete]. It binds the bundle within the
@@ -654,8 +657,8 @@ final class KnowledgeAdoption {
     WayfinderCancellation? cancel,
     Future<void> Function()? hostStep,
   ) async {
-    final root = plan.projectRoot;
-    final backups = <Directory>[];
+    final root = await Directory(plan.projectRoot).resolveSymbolicLinks();
+    final backups = <Directory, String>{};
     try {
       final changed = (await AdoptionInputs.read(
         root,
@@ -664,11 +667,12 @@ final class KnowledgeAdoption {
       )).changedSince(plan._inputs);
       if (changed.isNotEmpty) throw _StaleInputs(changed);
       await plan._resolution.checkCache();
+      await plan._resolution.checkSkills();
       run.done();
 
       run.start(AdoptionStep.bundle, cancel);
       if (plan.mode == AdoptionBundleMode.seed) {
-        await _writeBundle(plan, run.onUndo);
+        await _writeBundle(root, plan, run);
         run.done([
           for (final path in plan._bundleFiles.keys) '${plan.bundle}/$path',
         ]);
@@ -678,25 +682,33 @@ final class KnowledgeAdoption {
 
       run.start(AdoptionStep.configuration, cancel);
       final configuration = File(p.join(root, 'wayfinder.json'));
+      if (await _type(configuration.path) != FileSystemEntityType.notFound) {
+        throw _StaleInputs(['wayfinder.json']);
+      }
       await _writeAtomically(configuration, plan._configuration);
-      run.onUndo(() => _deleteIfHolds(configuration, plan._configuration));
+      run.onUndo(() => _undoFile(configuration, plan._configuration));
       run.done(const ['wayfinder.json']);
 
       run.start(AdoptionStep.profile, cancel);
-      await _installProfile(plan, run, backups);
+      await _installProfile(root, plan, run, backups);
 
       run.start(AdoptionStep.gitignore, cancel);
       if (plan._gitignoreAppend case final append?) {
         final gitignore = File(p.join(root, '.gitignore'));
-        final original = await _readBytes(gitignore);
-        await _writeAtomically(gitignore, [...?original, ...append]);
-        run.onUndo(() async {
-          if (original == null) {
-            if (await gitignore.exists()) await gitignore.delete();
-          } else {
-            await _writeAtomically(gitignore, original);
-          }
-        });
+        final original = switch (await _type(gitignore.path)) {
+          FileSystemEntityType.file => await gitignore.readAsBytes(),
+          FileSystemEntityType.notFound => null,
+          _ => throw _StaleInputs(['.gitignore']),
+        };
+        final written = [...?original, ...append];
+        final expected = plan.files.singleWhere(
+          (file) => file.kind == AdoptionFileKind.gitignore,
+        );
+        if (sha256.convert(written).toString() != expected.sha256) {
+          throw _StaleInputs(['.gitignore']);
+        }
+        await _writeAtomically(gitignore, written, replacing: original);
+        run.onUndo(() => _undoFile(gitignore, written, original: original));
         run.done(const ['.gitignore']);
       } else {
         run.skipped(
@@ -718,90 +730,82 @@ final class KnowledgeAdoption {
       await run.undo();
       rethrow;
     }
-    for (final backup in backups) {
+    for (final MapEntry(key: backup, value: original) in backups.entries) {
       try {
-        await backup.delete(recursive: true);
+        if (await _type(backup.path) == FileSystemEntityType.directory &&
+            await plan._resolution.matchesBackup(original, backup.path)) {
+          await backup.delete(recursive: true);
+        }
       } on FileSystemException {
-        // Named as an interrupted write's copy, so the next get prunes it.
+        // Keep an unreadable backup for manual recovery.
       }
     }
   }
 
-  /// The profile step: moves each skill directory applying replaces aside
-  /// into [backups], then writes the lock and skills through the resolver.
-  /// Its undo deletes what it wrote and moves the replaced directories
-  /// back, each part on its own, so one that fails does not stop the rest.
+  /// Move only the reviewed replacements aside, once per physical target.
+  /// Register undo as each write lands, including a partial installation.
   Future<void> _installProfile(
+    String root,
     KnowledgeAdoptionPlan plan,
     _Run run,
-    List<Directory> backups,
+    Map<Directory, String> backups,
   ) async {
-    final root = plan.projectRoot;
     final resolution = plan._resolution;
-    final written = [
-      for (final id in resolution.skillFiles.keys)
-        ...ProfileSkills.directories(id),
-    ];
-    final createdRoots = [
-      for (final directory in const [
-        '.claude',
-        '.claude/skills',
-        '.agents',
-        '.agents/skills',
-      ])
-        if (await FileSystemEntity.type(
-              _native(root, directory),
-              followLinks: false,
-            ) ==
-            FileSystemEntityType.notFound)
-          directory,
-    ];
-    for (final directory in createdRoots) {
-      run.onUndo(() => _deleteIfEmpty(Directory(_native(root, directory))));
-    }
-    final present = [
-      for (final directory in written)
-        if (await FileSystemEntity.type(
-              _native(root, directory),
-              followLinks: false,
-            ) ==
-            FileSystemEntityType.directory)
-          directory,
-    ];
-    final saved = <String>{};
-    for (final directory in present) {
-      final original = Directory(_native(root, directory));
-      // Named as ProfileSkills names a replaced copy, so a get after a
-      // crash prunes it; the resolver here prunes nothing.
+    await resolution.checkSkills();
+    final targets = resolution.skillTargets;
+    for (final path in targets.values.toSet()) {
+      final original = Directory(path);
+      await _createParents(root, original.parent, run);
+      final type = await _type(path);
+      if (type == FileSystemEntityType.notFound) continue;
+      if (type != FileSystemEntityType.directory) {
+        throw FileSystemException('Skill directory changed', path);
+      }
+      // A failed restore must survive even a subsequent get. Its name must
+      // not match the resolver's interrupted-write cleanup pattern.
       final backup = Directory(
         p.join(
           original.parent.path,
-          '.${p.basename(original.path)}.old-${_stamp()}',
+          '.${p.basename(path)}.adoption-backup-${_stamp()}',
         ),
       );
+      if (await _type(backup.path) != FileSystemEntityType.notFound) {
+        throw FileSystemException('Backup already exists', backup.path);
+      }
+      await resolution.checkTarget(path);
       await original.rename(backup.path);
-      backups.add(backup);
-      saved.add(directory);
+      backups[backup] = path;
       run.onUndo(() async {
-        if (await backup.exists()) await backup.rename(original.path);
-        backups.remove(backup);
-      });
-    }
-    for (final directory in written) {
-      run.onUndo(() async {
-        final installed = Directory(_native(root, directory));
-        // A directory that was there and is not saved aside is the
-        // original: the step failed before moving it.
-        if ((!present.contains(directory) || saved.contains(directory)) &&
-            await installed.exists()) {
-          await installed.delete(recursive: true);
+        if (await _type(backup.path) != FileSystemEntityType.directory ||
+            !await resolution.matchesBackup(path, backup.path) ||
+            await _type(path) != FileSystemEntityType.notFound) {
+          throw FileSystemException('Cannot restore ${backup.path}', path);
         }
+        await backup.rename(path);
       });
     }
-    final lock = File(p.join(root, 'wayfinder.lock'));
-    run.onUndo(() => _deleteIfHolds(lock, utf8.encode(resolution.lockText)));
-    await applyCandidateResolution(resolver, resolution);
-    run.done(['wayfinder.lock', ...written]);
+    await applyCandidateResolution(
+      resolver,
+      resolution,
+      onLockWritten: () => run.onUndo(
+        () => _undoFile(
+          File(p.join(root, 'wayfinder.lock')),
+          utf8.encode(resolution.lockText),
+        ),
+      ),
+      onInstalled: (installed) {
+        final id = ProfileId.parse(p.basename(installed.path));
+        _trackTree(
+          run,
+          installed,
+          _skillContents(
+            resolution.plan.packages[id]!,
+            resolution.skillFiles[id]!,
+          ),
+        );
+      },
+    );
+    run.done(['wayfinder.lock', ...targets.keys]);
   }
 
   /// Files a host may want adoption to write that it never does.
@@ -1004,42 +1008,51 @@ final class KnowledgeAdoption {
       final pattern = raw.trimRight();
       if (names.contains(pattern)) {
         listed = true;
-      } else if (pattern.startsWith('!') &&
-          names.contains(pattern.substring(1))) {
+      } else if (pattern.startsWith('!')) {
+        // Even a wildcard negation may re-include the lock. A later
+        // explicit rule settles it without another append on the next plan.
         listed = false;
       }
     }
     return listed;
   }
 
-  /// The planned files of one skill, in each of its directories: the marker
-  /// with its text, then every file by digest.
+  static Map<String, List<int>> _skillContents(
+    LockedPackage package,
+    List<SkillFile> files,
+  ) => {
+    ProfileSkills.marker: utf8.encode(
+      ProfileSkills.markerText(package.revision),
+    ),
+    for (final file in files.sortedBy((file) => file.path))
+      file.path: file.bytes,
+  };
+
+  /// Only roots that actually need installing appear in the write plan.
   static Future<List<AdoptionFile>> _skillFiles(
     String projectRoot,
     LockedPackage package,
     List<SkillFile> files,
-  ) async => [
-    for (final directory in ProfileSkills.directories(package.id))
-      if (await Directory(_native(projectRoot, directory)).exists()
-          case final exists)
-        for (final file in [
-          (
-            path: ProfileSkills.marker,
-            bytes: utf8.encode(ProfileSkills.markerText(package.revision)),
-            executable: false,
-          ),
-          ...files.sortedBy((file) => file.path),
-        ])
-          _file(
-            '$directory/${file.path}',
-            AdoptionFileKind.skill,
-            exists ? AdoptionFileAction.replace : AdoptionFileAction.create,
-            file.bytes,
-            content: file.path == ProfileSkills.marker
-                ? utf8.decode(file.bytes)
-                : null,
-          ),
-  ];
+    Map<String, String> targets,
+  ) async {
+    final contents = _skillContents(package, files);
+    return [
+      for (final directory in ProfileSkills.directories(package.id))
+        if (targets.containsKey(directory))
+          if (await Directory(_native(projectRoot, directory)).exists()
+              case final exists)
+            for (final MapEntry(key: path, value: bytes) in contents.entries)
+              _file(
+                '$directory/$path',
+                AdoptionFileKind.skill,
+                exists ? AdoptionFileAction.replace : AdoptionFileAction.create,
+                bytes,
+                content: path == ProfileSkills.marker
+                    ? utf8.decode(bytes)
+                    : null,
+              ),
+    ];
+  }
 
   static AdoptionFile _file(
     String path,
@@ -1057,71 +1070,86 @@ final class KnowledgeAdoption {
   );
 
   /// Stages the seeded bundle as a hidden sibling and renames it into
-  /// place, creating missing parent directories; [onUndo] gains what removes
+  /// place, creating missing parent directories; [run] gains what removes
   /// each again. A bundle directory that exists is empty or holds only
-  /// okf's lock file, which moves into the new bundle and back on undo.
+  /// okf's lock file, which stays in place after undo.
   static Future<void> _writeBundle(
+    String root,
     KnowledgeAdoptionPlan plan,
-    void Function(Future<void> Function() action) onUndo,
+    _Run run,
   ) async {
-    final root = plan.projectRoot;
-    final segments = p.posix.split(plan.bundle);
-    for (var index = 1; index < segments.length; index++) {
-      final parent = Directory(
-        _native(root, p.posix.joinAll(segments.take(index))),
-      );
-      if (await parent.exists()) continue;
-      await parent.create();
-      onUndo(() => _deleteIfEmpty(parent));
-    }
     final target = Directory(_native(root, plan.bundle));
+    await _createParents(root, target.parent, run);
+    final existed = switch (await _type(target.path)) {
+      FileSystemEntityType.directory => true,
+      FileSystemEntityType.notFound => false,
+      _ => throw _StaleInputs([plan.bundle]),
+    };
+    final lock = File(p.join(target.path, okfBundleLockFileName));
+    final keepsLock =
+        existed && await _type(lock.path) == FileSystemEntityType.file;
     final staged = Directory(
       p.join(
         target.parent.path,
         '.${p.basename(target.path)}.adoption-${_stamp()}',
       ),
     );
-    final existed = await target.exists();
-    final lock = File(p.join(target.path, okfBundleLockFileName));
-    final keepsLock = existed && await lock.exists();
-    final stagedLock = File(p.join(staged.path, okfBundleLockFileName));
+    if (await _type(staged.path) != FileSystemEntityType.notFound) {
+      throw FileSystemException(
+        'Staging directory already exists',
+        staged.path,
+      );
+    }
     await staged.create();
+    final stagedLock = File(p.join(staged.path, okfBundleLockFileName));
+    final written = <String, List<int>>{};
+    var movedLock = false;
+    var removedTarget = false;
     try {
       for (final MapEntry(key: path, value: bytes)
           in plan._bundleFiles.entries) {
-        final file = File(p.joinAll([staged.path, ...p.posix.split(path)]));
+        final file = File(_native(staged.path, path));
         await file.parent.create(recursive: true);
+        await file.create(exclusive: true);
         await file.writeAsBytes(bytes, flush: true);
+        written[path] = bytes;
       }
-      try {
-        if (keepsLock) await lock.rename(stagedLock.path);
-        // delete refuses a directory that is not empty.
-        if (existed) await target.delete();
-        await staged.rename(target.path);
-      } on Object {
-        if (existed) {
-          await target.create();
-          if (await stagedLock.exists()) await stagedLock.rename(lock.path);
-        }
-        rethrow;
+      if (keepsLock) {
+        await lock.rename(stagedLock.path);
+        movedLock = true;
       }
-      onUndo(() async {
-        if (!existed) {
-          if (await target.exists()) await target.delete(recursive: true);
-          return;
-        }
-        await target.create();
-        await for (final entity in target.list(followLinks: false)) {
-          if (keepsLock && p.basename(entity.path) == okfBundleLockFileName) {
-            continue;
-          }
-          await entity.delete(recursive: true);
-        }
-      });
+      if (existed) {
+        // Never displace a new file that appeared during staging.
+        await target.delete();
+        removedTarget = true;
+      }
+      await staged.rename(target.path);
     } on Object {
-      if (await staged.exists()) await staged.delete(recursive: true);
+      // Restore the original directory and lock before removing staged files.
+      // If that fails, the lock stays in staging for manual recovery.
+      _trackTree(run, staged, written);
+      if (movedLock) {
+        run.onUndo(() async {
+          if (await _type(stagedLock.path) != FileSystemEntityType.file ||
+              await _type(lock.path) != FileSystemEntityType.notFound) {
+            throw FileSystemException(
+              'Cannot restore ${stagedLock.path}',
+              lock.path,
+            );
+          }
+          await stagedLock.rename(lock.path);
+        });
+      }
+      if (removedTarget) {
+        run.onUndo(() async {
+          if (await _type(target.path) == FileSystemEntityType.notFound) {
+            await target.create();
+          }
+        });
+      }
       rethrow;
     }
+    _trackTree(run, target, written, keepRoot: existed, keepLock: keepsLock);
   }
 
   static String _bundlePath(String bundle) {
@@ -1228,38 +1256,149 @@ final class KnowledgeAdoption {
 
   static String _stamp() => '$pid-${DateTime.now().microsecondsSinceEpoch}';
 
-  static Future<void> _writeAtomically(File file, List<int> bytes) async {
+  static Future<void> _writeAtomically(
+    File file,
+    List<int> bytes, {
+    List<int>? replacing,
+  }) async {
     final temp = File('${file.path}.adoption-${_stamp()}');
+    await temp.create(exclusive: true);
     try {
       await temp.writeAsBytes(bytes, flush: true);
+      // Recheck the destination after staging, immediately before replacing it.
+      if (replacing == null) {
+        if (await _type(file.path) != FileSystemEntityType.notFound) {
+          throw _StaleInputs([p.basename(file.path)]);
+        }
+      } else {
+        await _checkFile(file, replacing);
+      }
       await temp.rename(file.path);
     } on Object {
-      if (await temp.exists()) await temp.delete();
+      if (await _type(temp.path) == FileSystemEntityType.file) {
+        await temp.delete();
+      }
       rethrow;
     }
   }
 
-  /// Deletes [file] when it still holds [bytes], so undoing never removes
-  /// what another writer put there since.
-  static Future<void> _deleteIfHolds(File file, List<int> bytes) async {
-    final current = await _readBytes(file);
-    if (current != null && const ListEquality<int>().equals(current, bytes)) {
+  /// Use physical paths fixed before writing. A non-following check on the
+  /// leaf alone would still follow a replacement link in an ancestor.
+  static Future<FileSystemEntityType> _type(String path) async {
+    var parent = p.rootPrefix(path);
+    for (final segment in p.split(p.dirname(path)).skip(1)) {
+      parent = p.join(parent, segment);
+      final type = await FileSystemEntity.type(parent, followLinks: false);
+      if (type == FileSystemEntityType.notFound) return type;
+      if (type != FileSystemEntityType.directory) {
+        throw FileSystemException('Parent directory changed', parent);
+      }
+    }
+    return FileSystemEntity.type(path, followLinks: false);
+  }
+
+  static Future<void> _createParents(
+    String root,
+    Directory parent,
+    _Run run,
+  ) async {
+    if (parent.path == root) return;
+    if (!p.isWithin(root, parent.path)) {
+      throw FileSystemException('Outside the project', parent.path);
+    }
+    final type = await _type(parent.path);
+    if (type == FileSystemEntityType.directory) return;
+    if (type != FileSystemEntityType.notFound) {
+      throw FileSystemException('Parent directory changed', parent.path);
+    }
+    await _createParents(root, parent.parent, run);
+    await parent.create();
+    run.onUndo(() => _undoDirectory(parent));
+  }
+
+  /// Record only files moved into place, and the directories those files
+  /// required. Register every action separately so a conflict in one file
+  /// never prevents cleanup of its siblings.
+  static void _trackTree(
+    _Run run,
+    Directory target,
+    Map<String, List<int>> files, {
+    bool keepRoot = false,
+    bool keepLock = false,
+  }) {
+    run.onUndo(
+      () => _undoDirectory(target, keep: keepRoot, keepLock: keepLock),
+    );
+    final parents = <String>{};
+    for (final path in files.keys) {
+      final parts = p.posix.split(path);
+      for (var i = 1; i < parts.length; i++) {
+        parents.add(p.posix.joinAll(parts.take(i)));
+      }
+    }
+    for (final parent in parents) {
+      run.onUndo(() => _undoDirectory(Directory(_native(target.path, parent))));
+    }
+    for (final MapEntry(key: path, value: bytes) in files.entries) {
+      run.onUndo(() => _undoFile(File(_native(target.path, path)), bytes));
+    }
+  }
+
+  static Future<void> _undoFile(
+    File file,
+    List<int> written, {
+    List<int>? original,
+  }) async {
+    final type = await _type(file.path);
+    if (type == FileSystemEntityType.notFound && original == null) return;
+    if (type != FileSystemEntityType.file) {
+      throw FileSystemException('File changed during adoption', file.path);
+    }
+    if (original != null) {
+      await _writeAtomically(file, original, replacing: written);
+    } else {
+      await _checkFile(file, written);
       await file.delete();
     }
   }
 
-  static Future<void> _deleteIfEmpty(Directory directory) async {
-    if (await directory.exists() && await directory.list().isEmpty) {
-      await directory.delete();
+  static Future<void> _checkFile(File file, List<int> written) async {
+    if (await _type(file.path) != FileSystemEntityType.file ||
+        await file.length() != written.length ||
+        !const ListEquality<int>().equals(await file.readAsBytes(), written)) {
+      throw FileSystemException('File changed during adoption', file.path);
     }
   }
 
-  static Future<List<int>?> _readBytes(File file) async {
-    try {
-      return await file.readAsBytes();
-    } on PathNotFoundException {
-      return null;
+  static Future<void> _undoDirectory(
+    Directory directory, {
+    bool keep = false,
+    bool keepLock = false,
+  }) async {
+    final type = await _type(directory.path);
+    if (type == FileSystemEntityType.notFound && !keep) return;
+    if (type != FileSystemEntityType.directory) {
+      throw FileSystemException(
+        'Directory changed during adoption',
+        directory.path,
+      );
     }
+    final unexpected = <String>[];
+    await for (final entry in directory.list(followLinks: false)) {
+      if (keepLock &&
+          entry is File &&
+          p.basename(entry.path) == okfBundleLockFileName) {
+        continue;
+      }
+      unexpected.add(entry.path);
+    }
+    if (unexpected.isNotEmpty) {
+      throw FileSystemException(
+        'Keeping unexpected content',
+        unexpected.join(', '),
+      );
+    }
+    if (!keep) await directory.delete();
   }
 }
 
@@ -1276,7 +1415,7 @@ final class _Run {
   /// Each step's report so far, in step order.
   final records = <_StepRecord>[];
   final _undo = <({AdoptionStep step, Future<void> Function() action})>[];
-  final _undoFailures = <({AdoptionStep step, String failure})>[];
+  final _undoFailures = <AdoptionStep, Set<String>>{};
   bool _failed = false;
 
   /// Starts [next]: reports it started, then checks [cancel].
@@ -1345,7 +1484,7 @@ final class _Run {
           await action();
         } on Object catch (failure) {
           undone = false;
-          _undoFailures.add((step: step, failure: '$failure'));
+          (_undoFailures[step] ??= {}).add('$failure');
         }
       }
       return undone;
@@ -1373,6 +1512,7 @@ final class _Run {
         record.step,
         undone ? AdoptionStepOutcome.undone : AdoptionStepOutcome.undoFailed,
         record.paths,
+        _undoFailures[record.step]?.join('; '),
       );
       _tell(records[index].report);
     }
@@ -1392,7 +1532,7 @@ final class _Run {
           ? message
           : '$message Undoing the adoption also failed, so the '
                 'project may hold part of the adoption: '
-                '${[for (final (step: _, :failure) in _undoFailures) failure].join('; ')}',
+                '${_undoFailures.values.flattened.join('; ')}',
       steps: List.unmodifiable([for (final record in records) record.report]),
       cause: error,
       changedPaths: error is _StaleInputs ? error.paths : const [],

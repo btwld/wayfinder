@@ -46,8 +46,9 @@ rather than silently falling back to grep-only answers.
 ## Validate
 
 Run validation before saying a bundle conforms, and after editing one.
-`validate` reads only a current lock/cache: it never fetches or writes.
-`--fix` is the one exception to read-only validation. When a rule in the
+`validate` uses the current lock. It may restore missing package snapshots
+from locally available Git objects. It never fetches or rewrites the lock.
+Only `--fix` can change the bundle. When a rule in the
 selected chain uses `matches-generated`, it first writes okf's generated
 indexes, then validates. Otherwise it writes nothing and reports
 `wayfinder/fix-not-applied`, as it does for a bundle with no selected

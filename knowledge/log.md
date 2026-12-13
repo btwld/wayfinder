@@ -3,6 +3,7 @@
 ## 2026-12-12
 
 * **Update**: [Release Wayfinder](ways-of-working/release-wayfinder.md) Separate hosted publication from the paused three-platform distribution steps.
+* **Update**: [Adopt by plan, then apply](authoring/adopt-by-plan-then-apply.md) Preserve concurrent edits and recovery backups when an adoption fails.
 
 * **Update**: [Keep published documents at their paths](ways-of-working/keep-published-documents-at-their-paths.md) Keep GitHub's contributor link pointing to the current guide.
 

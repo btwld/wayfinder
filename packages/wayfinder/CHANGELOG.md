@@ -1,5 +1,10 @@
 # 0.5.0-beta.2 (unreleased)
 
+- Refuse stale skill changes on apply. Replan after `resolution-stale`.
+  Repair only the affected copy and read nested Git skill paths from the
+  repository root. No Profile or lock migration is required.
+- On failed adoption, retain independent edits, the OKF lock and backups
+  needed for recovery. Respect later ignore negations.
 - Fix a Windows race in Profile snapshot caching: two concurrent resolutions
   writing the same snapshot could fail with access-denied or sharing-violation
   errors when one renamed over a file the other held open. A snapshot's name

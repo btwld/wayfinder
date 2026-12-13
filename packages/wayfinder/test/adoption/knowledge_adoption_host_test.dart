@@ -625,23 +625,25 @@ void main() {
     });
 
     test('hears undo-failed for a step whose undo fails', () async {
-      final plan = await adoption.plan(bitwild());
-      final reports = <AdoptionStepReport>[];
-      final failure = await applyFailure(
-        plan,
-        hostStep: () async {
-          // The seeded files can no longer be removed.
-          await _chmod('555', bundle());
-          throw StateError('The host failed.');
-        },
-        onStep: reports.add,
-      );
-      await _chmod('755', bundle());
-      if (!failure.steps.any(
-        (step) => step.outcome == AdoptionStepOutcome.undoFailed,
-      )) {
+      if (!await deletionDeniedInReadOnlyDirectory(temp)) {
         markTestSkipped('This user deletes files in a read-only directory.');
         return;
+      }
+      final plan = await adoption.plan(bitwild());
+      final reports = <AdoptionStepReport>[];
+      late KnowledgeAdoptionException failure;
+      try {
+        failure = await applyFailure(
+          plan,
+          hostStep: () async {
+            // The seeded files can no longer be removed.
+            await chmod('555', bundle());
+            throw StateError('The host failed.');
+          },
+          onStep: reports.add,
+        );
+      } finally {
+        await chmod('755', bundle());
       }
       expect(outcomes(reports).skip(10), [
         (AdoptionStep.host, AdoptionStepOutcome.started),
@@ -695,7 +697,7 @@ void main() {
         );
       } finally {
         if (await configuration.exists()) {
-          await _chmod('644', configuration.path);
+          await chmod('644', configuration.path);
         }
       }
       expect(failure.code, cause.code);
@@ -1100,11 +1102,6 @@ void main() {
       expect(await fileSnapshot(project.path), before);
     }, skip: Platform.isWindows ? 'needs symbolic links' : false);
   });
-}
-
-Future<void> _chmod(String mode, String path) async {
-  final result = await Process.run('chmod', [mode, path]);
-  if (result.exitCode != 0) throw StateError('chmod failed: ${result.stderr}');
 }
 
 /// A concept whose `title` is [title].

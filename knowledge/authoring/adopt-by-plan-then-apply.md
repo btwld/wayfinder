@@ -29,6 +29,14 @@ Provide a previewable plan then guarded apply for hosts, approving each fetched 
 Planning may populate the external cache, but applying refuses stale/conflicting inputs and holds the project lock across owned writes/undo; failed steps roll back where possible, host writes require host-managed cleanup, and final validation runs after unlock without undoing applied files.
 Adoption therefore can remain incomplete after a failed final gate, and existing bindings remain migration work; [adoption API/seeds](../../packages/wayfinder/README.md#adoption) keep agent configuration and invented concepts outside the library's ownership.
 
+Review changes per physical skill destination. Check the data directory
+before taking the project lock. Under the lock, recheck planned writes
+and retirements. A changed target needs a new plan. Undo only files still
+matching the operation's writes and remove only empty directories it
+created. Keep the OKF lock, unexpected content
+and backups that cannot be restored. Report incomplete cleanup so the host
+can direct recovery.
+
 ## Bounded adoption paths and process cleanup
 
 Refuse parent segments and any-case `.git` segments at the adoption request boundary, for the bundle, host inputs and seed concepts, before preparing writes, because normalized aliases hid unsafe intent. Freeze Git's root through termination and discover descendants until the frozen tree stops growing within one inspection budget. A failed listing kills those verified descendants with the root and resumes only non-root ids whose parentage no longer matches. POSIX PID operations remain best effort because they are not atomic process handles.

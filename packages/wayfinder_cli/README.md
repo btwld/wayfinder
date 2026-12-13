@@ -43,8 +43,9 @@ configuration files or SSH command (`GIT_CONFIG_GLOBAL`, `GIT_SSH_COMMAND`,
 included, in batch mode when it is OpenSSH. Configure credentials in an SSH
 agent, `~/.ssh/config`, `core.sshCommand` or a Git credential helper. A second
 `get` on the same project fails at once while the first runs. CLI and MCP
-`validate` read only a current lock/cache, never fetch, and preserve the
-independent OKF result if the Profile source is unresolved. When the selected
+`validate` use a current lock and may restore a missing package snapshot
+from local Git objects. Neither fetches or changes the lock. An unresolved
+Profile leaves the independent OKF result available. When the selected
 chain has a `matches-generated` rule, `validate --fix` first writes okf's
 generated indexes, then validates, holding okf's bundle lock while it
 writes. Taking that lock leaves `.okf.lock` at the bundle root, as okf's own
@@ -409,9 +410,10 @@ An installed `wayfinder` loads the model from its own bundle. A source checkout'
 `wayfinder_embeddings`, download it once into `models/<model-id>/` under the
 same app-data root; deleting that directory costs one download.
 
-`get` keeps each Profile source as a bare mirror under `profiles/`, and the
-package file of each package it read under `profiles/packages/`, which is all
-`validate` reads. A cache from Wayfinder 0.2 has no package files; `validate`
+`get` can read committed objects directly from the project's own repository.
+Other Git sources use bare mirrors under `profiles/`. Package snapshots under
+`profiles/packages/` support offline validation. A cache from Wayfinder 0.2 has
+no package files. In that case `validate`
 copies a missing one out of its source's mirror once, without fetching, and
 runs no Git after that. `profiles/<source>.lock` lets one `get` at a time
 refresh or read a source, and others wait up to two minutes;

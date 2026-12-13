@@ -529,6 +529,11 @@ NOT replace or remove a directory without a marker for its id, and fails
 before writing the lock when one is in the way. It removes a marked directory
 whose Profile no longer ships a skill or is no longer locked. Projects commit
 the installed directories, so agents without wayfinder read the same skill.
+When planning and applying separately, use the same data directory. Apply
+rechecks each planned install and retirement under the project lock. Replan
+after `resolution-stale`. A current copy in one root need not be replaced
+to repair the other. When two allowed paths name the same physical target,
+one operation suffices. This does not combine distinct Git locations.
 `validate` reads each chain member's marker without writing; a missing
 directory or a marker for another revision is the `wayfinder/profile-skill-stale`
 warning (§4.1), which never changes the gate.
@@ -542,7 +547,8 @@ current lock/cache, checking each package's `release` and parent against
 the lock. Missing or stale source state leaves
 the Profile `NOT ASSESSED` with the `wayfinder/profile-unresolved` diagnostic
 alongside the independent OKF report; neither
-CLI `validate` nor read-only MCP `validate` fetches or writes a lock. The
+CLI `validate` nor MCP `validate` fetches or writes a lock. Validation may
+restore missing package snapshots from locally available Git objects. The
 engine then evaluates every rule in the chain (§5.6). An ancestor project
 config that does not list the bundle never applies to it silently (§4.4).
 An unknown package never falls back to the newest rules.
@@ -930,6 +936,14 @@ Entries below are newest-first decision history. Earlier format numbers and
 "next wayfinder release" wording describe the decision at that time, not
 additional formats this engine reads. The current contract in §5.4 reads
 format 3 only; historical entries are not compatibility promises for format 2.
+
+**Reviewed skill changes, 2026-12-12.**
+For §4.7,
+nested Git sources use paths from the committed tree root. Apply checks
+the reviewed skill targets because another writer can change a directory
+between planning and installation. Replan after a refusal. These corrections
+require no schema, golden, lock, Profile format or OKF migration. The
+resolver still reads format 3 only.
 
 **Bounded browsing document capture, 2026-11-10.**
 Affected surface: public core/native reader APIs and capture documentation; no
