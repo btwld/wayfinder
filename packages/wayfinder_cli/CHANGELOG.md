@@ -7,6 +7,9 @@
   `update --check` with an explicit version now returns exit 2.
 - Strict project JSON consumers should allow
   `relationship` on typed context links.
+- Add `wayfinder prune --dry-run [--output text|json]` to inspect Profile
+  mirrors and clone staging offline. The command requires a dry run, skips
+  update notices and leaves all entries in place.
 
 - Search context can follow a document's best passage with its second-best
   one when the two score within 0.03, so a path can appear twice in

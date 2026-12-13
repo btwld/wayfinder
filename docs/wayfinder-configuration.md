@@ -73,6 +73,11 @@ lock intact. Other repositories keep their existing mirror
 and fetch-consent behavior. Package snapshots still support offline
 validation; `status` reports `hasMirror: false` when no mirror exists.
 
+Use [`wayfinder prune --dry-run`](../packages/wayfinder_cli/README.md#local-storage)
+to inspect mirror candidates without changing the cache. An old or missing
+source can leave the mirror as the only copy of a locked commit. A package
+snapshot can validate a bundle even when reinstalling its skill would fail.
+
 Passwordless SSH URLs such as `ssh://git@github.com/org/repo.git` and Git's
 SCP-style `git@github.com:org/repo.git` are supported. Do not put credentials
 in the source URL. Wayfinder runs Git without prompts or hooks, ignores

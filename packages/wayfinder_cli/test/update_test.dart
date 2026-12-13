@@ -2,6 +2,7 @@ import 'dart:io';
 
 import 'package:path/path.dart' as p;
 import 'package:test/test.dart';
+import 'package:wayfinder/project.dart' show WayfinderProfileResolver;
 import 'package:wayfinder_cli/src/agent_setup.dart';
 import 'package:wayfinder_cli/src/cli.dart';
 import 'package:wayfinder_cli/src/update.dart';
@@ -236,6 +237,9 @@ void main() {
           out: output.add,
           err: errors.add,
           knowledge: () => throw StateError('Must not open retrieval.'),
+          profileResolver: () => WayfinderProfileResolver(
+            dataDirectory: Directory(p.join(root.path, 'data')),
+          ),
           releases: () => checker(releases ?? [release('wayfinder-v99.0.0')]),
           updater: (out) => Updater(
             out: out,
@@ -275,6 +279,32 @@ void main() {
       ).run(['validate', '../../examples/bitwild/knowledge']);
       expect(errors, isEmpty);
     });
+
+    test(
+      'prune never checks for releases or creates the data directory',
+      () async {
+        final command = cli(notices: true);
+        for (final args in [
+          ['--help'],
+          ['--dry-run'],
+          ['--dry-run', '--output=json'],
+        ]) {
+          expect(await command.run(['prune', ...args]), 0);
+        }
+        expect(errors, isEmpty);
+        for (final args in [
+          <String>[],
+          ['--dry-run', 'path'],
+          ['--dry-run', '--legacy-indexes'],
+          ['--dry-run', '--output', 'sarif'],
+          ['--no-dry-run'],
+        ]) {
+          expect(await command.run(['prune', ...args]), 2);
+        }
+        expect(fetches, 0);
+        expect(await Directory(p.join(root.path, 'data')).exists(), isFalse);
+      },
+    );
 
     test(
       'usage diagnostics suppress interactive update notices in machine mode',

@@ -19,9 +19,19 @@ sources:
 
 ## Collect abandoned Profile mirrors
 
-Record successful mirror use and collect mirrors of missing local sources or sufficiently unused mirrors under sibling locks, because removed worktrees leave them behind (#181).
-Legacy mirrors get an observation period, dry runs write nothing, and package snapshots survive; reinstalling skills after eviction may require a fetch.
-Keep metadata outside mirrors for partial-deletion retries and require ownership evidence for staging cleanup, retaining lock files and unknown staging directories.
+Removed worktrees can leave large mirrors behind (#181). Record successful
+use and allow explicit library collection under sibling locks. A readable
+parent listing can establish that a local source is missing. Otherwise a
+legacy mirror gets an observation period before the age rule can apply.
+Keep metadata outside mirrors for partial-deletion retries and require
+ownership evidence for staging cleanup. Retain lock files and unknown staging
+directories.
+
+Use [`wayfinder prune --dry-run`](../../packages/wayfinder_cli/README.md#local-storage)
+to review candidates without writing or fetching. Leave removal under
+explicit control. A mirror may hold the only copy of a locked commit even
+when the surviving source advertises identical refs. Package snapshots and
+installed skills survive eviction, but a later skill reinstall can fail.
 
 ## Borrow committed same-repository Profile objects
 

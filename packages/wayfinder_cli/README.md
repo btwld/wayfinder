@@ -362,8 +362,9 @@ upgrade command instead. The Homebrew formula was removed, so a Homebrew
 installation is told to reinstall with the install script. Interactive commands also print a one-line
 stderr notice when a newer stable release exists. That check is the only
 network request Wayfinder makes on its own: at most once a day it reads the
-GitHub Releases API and sends no bundle content. It never runs for `mcp`, when
-stderr is not a terminal, or when `CI` or `WAYFINDER_NO_UPDATE_CHECK` is set.
+GitHub Releases API and sends no bundle content. It skips `mcp`, `query`,
+`prune` and `session-context`, non-interactive stderr, and environments with
+`CI` or `WAYFINDER_NO_UPDATE_CHECK` set.
 
 ## Local storage
 
@@ -423,7 +424,25 @@ refresh or read a source, and others wait up to two minutes;
 `background-index.lock` lets one `index --detach` run at a time. These locks
 hold across processes and isolates; keep the data directory on a local disk.
 
-Only writers lock. `index` holds the bundle's `writer.lock` for its whole run, so
+Run `wayfinder prune --dry-run` to inspect Profile mirrors and owned clone staging
+in this user's data directory. Add `--output json` for automation. The command
+requires `--dry-run`. It creates no locks or usage records, contacts no remote
+and leaves indexes, models, packages, skills and Git objects untouched.
+
+The report lists entries unused for 30 days, missing local sources confirmed
+by listing the parent, pending deletion retries and old staging directories.
+Each key names an entry under `profiles/`. The `kind` field distinguishes
+`mirror` from `cloneStaging`. An inspection without an existing
+lock is provisional. Busy entries are skipped. Inspection errors return exit 2
+with the affected keys. Size estimates count regular file lengths, omit links
+and can be unknown for large or unreadable trees. Shared objects can make the
+space reclaimed smaller.
+
+Treat every candidate as a request for review. Matching refs cannot prove that
+another copy holds a locked commit. Evicting a mirror leaves snapshots and
+installed skills in place, but reinstalling a skill can fail even after a fetch.
+
+For saved indexes, only writers lock. `index` holds the bundle's `writer.lock` for its whole run, so
 a second `index` of the bundle fails with `Index is busy`. `search` holds no lock:
 it reads the generation `current` names, which never changes, so it keeps working
 while an index runs. To tell whether an index runs, it probes `writer.lock` for
