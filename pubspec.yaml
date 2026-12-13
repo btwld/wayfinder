@@ -21,13 +21,13 @@ dev_dependencies:
   args: ^2.7.0
   path: ^1.9.1
 
-# Workspace builds and tests use the Dart objectbox release that matches the
-# native library packages/wayfinder_objectbox/tool/install_objectbox.sh pins;
-# its objectbox_assets_test checks that the two agree. Published packages keep
-# their ranges, and overrides never reach their consumers. Move this, the
-# installer and its manifest together.
+# Keep the ObjectBox generator and runtime on the Dart release paired with
+# the native library. Update both overrides, the installer and its manifest
+# together. objectbox_assets_test checks the pins. Published packages keep
+# their own ranges.
 dependency_overrides:
   objectbox: 6.0.0-preview.6
+  objectbox_generator: 6.0.0-preview.6
 
 hooks:
   user_defines:
