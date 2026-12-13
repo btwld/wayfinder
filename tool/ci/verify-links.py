@@ -47,11 +47,12 @@ PROFILE_PACKAGE = "wayfinder-profile.json"
 CODE_PATH_SOURCES = "knowledge/"
 
 _FENCE = re.compile(r"^\s*(`{3,}|~{3,})(.*)$")
-_INLINE_CODE = re.compile(r"(`+).+?\1")
+_LIST_ITEM = re.compile(r"(?:[-+*]|[0-9]{1,9}[.)]) {1,4}")
+_INLINE_CODE = re.compile(r"(?<!`)(`+)(?!`).+?(?<!`)\1(?!`)", re.S)
 _INLINE_LINK = re.compile(
     r"""\]\(\s*(?:<([^>\n]*)>|([^)\s]+))(?:\s+(?:"[^"]*"|'[^']*'))?\s*\)"""
 )
-_DEFINITION = re.compile(r"^\s{0,3}\[(?!\^)[^\]]+\]:\s*<?([^\s>]+)")
+_DEFINITION = re.compile(r"^[ \t]{0,3}\[(?!\^)[^\]\n]+\]:\s*<?([^\s>]+)", re.M)
 _SCHEME = re.compile(r"[a-zA-Z][a-zA-Z0-9+.-]*:|//")
 _HEADING = re.compile(r"^ {0,3}#{1,6}[ \t]+(.+?)(?:[ \t]+#+)?[ \t]*$")
 _LINK_TEXT = re.compile(r"!?\[([^\]]*)\]\([^)]*\)")
@@ -157,18 +158,48 @@ def _normalize(path: str) -> str | None:
     return "/".join(parts)
 
 
+def _prose_blocks(text: str) -> Iterator[tuple[int, str]]:
+    """Keep soft breaks in prose, never join across fences or empty lines."""
+    lines = []
+    start = 0
+    margins = [0]
+    for number, line in _prose_lines(text):
+        if lines and (not line.strip() or number != start + len(lines)):
+            yield start, "\n".join(lines)
+            lines = []
+        if not line.strip():
+            continue
+        # A blank line can start another paragraph in a list item. Indented
+        # code starts four columns beyond the item's content margin.
+        line = line.expandtabs(4)
+        indent = len(line) - len(line.lstrip(" "))
+        while indent < margins[-1]:
+            margins.pop()
+        margin = margins[-1]
+        if not lines:
+            if indent >= margin + 4:
+                continue
+            start = number
+        if marker := _LIST_ITEM.match(line, indent):
+            margins.append(marker.end())
+        lines.append(line[margin:])
+    if lines:
+        yield start, "\n".join(lines)
+
+
 def markdown_references(path: str, text: str) -> Iterator[Reference]:
     """Inline links, reference definitions and images outside code, without a URI scheme."""
-    for number, line in _prose_lines(text):
-        prose = _INLINE_CODE.sub(lambda code: " " * len(code.group(0)), line)
-        targets = [bracketed or bare for bracketed, bare in _INLINE_LINK.findall(prose)]
-        definition = _DEFINITION.match(prose)
-        if definition:
-            targets.append(definition.group(1))
-        for written in targets:
-            if written and not _SCHEME.match(written):
-                target, fragment = _resolve(path, written)
-                yield Reference(path, number, written, target, fragment)
+    for start, block in _prose_blocks(text):
+        prose = _INLINE_CODE.sub(lambda code: re.sub(r"[^\n]", " ", code[0]), block)
+        for pattern in (_INLINE_LINK, _DEFINITION):
+            number, cursor = start, 0
+            for match in pattern.finditer(prose):
+                number += prose.count("\n", cursor, match.start())
+                cursor = match.start()
+                written = match[1] or match[2]
+                if written and not _SCHEME.match(written):
+                    target, fragment = _resolve(path, written)
+                    yield Reference(path, number, written, target, fragment)
 
 
 def self_url_references(path: str, text: str) -> Iterator[Reference]:

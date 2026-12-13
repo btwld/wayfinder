@@ -417,6 +417,9 @@ jobs:
         with:
           path: ${{ steps.llamadart.outputs.path }}
           key: ${{ runner.os }}-${{ runner.arch }}-${{ steps.llamadart.outputs.key }}
+      # These Markdown inputs can change without triggering the full Dart suite.
+      - run: dart test test/bitwild_coverage_test.dart test/adoption/seeds_test.dart
+        working-directory: packages/wayfinder
       - run: python3 tool/ci/verify-knowledge.py
 
   required-checks:

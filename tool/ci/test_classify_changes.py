@@ -45,6 +45,7 @@ class ClassificationTest(unittest.TestCase):
             'skills/author-knowledge-bundle/SKILL.md',
             'implementation/okf-implementation-guide.md',
             'profiles/bitwild/README.md',
+            'skills/adopt-knowledge-bundle/SEEDING.md',
             'AGENTS.md',
             'examples/README.md',
             'knowledge/ways-of-working/keep-one-living-concept-per-subject.md',
@@ -208,6 +209,26 @@ class RequiredCheckTest(unittest.TestCase):
                 )
                 self.assertEqual(status, 'failed')
 
+    def test_require_cli_needs_an_explicit_decision_to_skip(self):
+        ci = (ROOT / '.github/workflows/ci.yml').read_text()
+        required = _job_section(ci, 'required-checks:')
+        command = 'python3 tool/ci/classify_changes.py --require'
+        self.assertIn(f'run: {command}', required)
+        for run in (None, '', 'ture', 'False', 'false ', 'true', 'false'):
+            with self.subTest(run=run):
+                env = dict(os.environ, CHANGES='success', MAY_SKIP='', ALWAYS_RUN='knowledge',
+                           RESULTS='test=skipped,native-retrieval=skipped,'
+                                   'native-objectbox=skipped,knowledge=success')
+                if run is None:
+                    env.pop('RUN', None)
+                else:
+                    env['RUN'] = run
+                result = subprocess.run(command.split(), cwd=ROOT, env=env,
+                                        capture_output=True, text=True)
+                self.assertEqual(result.returncode, 0 if run == 'false' else 1)
+                if run not in ('true', 'false'):
+                    self.assertIn('RUN', result.stderr)
+
     def test_require_cli_uses_the_environment(self):
         completed = subprocess.run(
             ['python3', str(ROOT / 'tool/ci/classify_changes.py'), '--require'],
@@ -264,7 +285,7 @@ class WorkflowContractTest(unittest.TestCase):
                 self.assertNotIn('Draft pull requests do not satisfy', text)
 
     def test_every_pull_request_job_skips_a_draft(self):
-        for name in PULL_REQUEST_WORKFLOWS:
+        for name in (*PULL_REQUEST_WORKFLOWS, 'wayfinder-flutter.yml'):
             text = (ROOT / '.github/workflows' / name).read_text(encoding='utf-8')
             jobs = _job_names(text)
             self.assertGreaterEqual(len(jobs), 2, name)
@@ -293,12 +314,23 @@ class WorkflowContractTest(unittest.TestCase):
                     self.assertIn('needs.changes.outputs.run', section)
                     self.assertIn('github.event.pull_request.draft == false', section)
 
+    def test_classification_output_reaches_required_jobs(self):
+        for name in PULL_REQUEST_WORKFLOWS:
+            text = (ROOT / '.github/workflows' / name).read_text()
+            with self.subTest(workflow=name):
+                changes = _job_section(text, 'changes:')
+                self.assertIn('- id: classify', changes)
+                self.assertIn('run: ${{ steps.classify.outputs.run }}', changes)
+                self.assertIn('RUN: ${{ needs.changes.outputs.run }}',
+                              _job_section(text, 'required-checks:'))
+
     def test_the_knowledge_job_ignores_classification_and_is_required(self):
         ci = (ROOT / '.github/workflows/ci.yml').read_text(encoding='utf-8')
         knowledge = _job_section(ci, 'knowledge:')
         self.assertNotIn('needs', knowledge.split('\n    steps:', 1)[0])
         for command in (
             'python3 tool/ci/verify-links.py',
+            'dart test test/bitwild_coverage_test.dart test/adoption/seeds_test.dart',
             'python3 tool/ci/verify-knowledge.py',
         ):
             self.assertIn(command, knowledge)
@@ -324,20 +356,12 @@ class WorkflowContractTest(unittest.TestCase):
             encoding='utf-8')
         self.assertNotIn('macos', installer.casefold())
 
-    def test_publish_and_distribution_stay_standard_ubuntu_without_pull_requests(self):
-        for name in (
-            'publish-wayfinder.yml',
-            'publish-wayfinder-cli.yml',
-            'publish-wayfinder-embeddings.yml',
-            'publish-wayfinder-objectbox.yml',
-            'distribute-wayfinder.yml',
-        ):
-            text = (ROOT / '.github/workflows' / name).read_text(encoding='utf-8')
-            with self.subTest(workflow=name):
-                self.assertNotIn('pull_request:', text)
-                self.assertIn('cancel-in-progress: false', text)
-                self.assertNotIn('ubuntu-slim', text)
-                self.assertNotIn('macos', text.casefold())
+    def test_distribution_stays_standard_ubuntu_without_pull_requests(self):
+        text = (ROOT / '.github/workflows/distribute-wayfinder.yml').read_text(encoding='utf-8')
+        self.assertNotIn('pull_request:', text)
+        self.assertIn('cancel-in-progress: false', text)
+        self.assertNotIn('ubuntu-slim', text)
+        self.assertNotIn('macos', text.casefold())
 
     def test_native_selection_retains_full_lock_stress_and_bundle_gates(self):
         ci = (ROOT / '.github/workflows/ci.yml').read_text(encoding='utf-8')

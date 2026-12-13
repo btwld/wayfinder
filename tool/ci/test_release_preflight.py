@@ -23,6 +23,12 @@ sys.modules[SPEC.name] = preflight
 SPEC.loader.exec_module(preflight)
 publication = importlib.import_module('publication')
 CLI_VERSIONS = {'wayfinder': '1.0.0', 'wayfinder_embeddings': '1.0.0'}
+BAD_METADATA = (
+    'not JSON', '', '{}', '{"versions":{}}', '{"versions":[{}]}',
+    '{"versions":[{"version":null}]}', '{"versions":[{"version":""}]}',
+    '{"versions":[{"version":" "}]}', '{"versions":[{"version":"1.0.0"},{}]}',
+    '{"versions":[]}\n{"versions":[]}',
+)
 
 
 def ci(**changes):
@@ -54,6 +60,16 @@ def repository(root):
     return commit(root)
 
 
+def upload_packages(root):
+    # Registry/floor/sibling checks still include every workspace member;
+    # only publication workflow assertions exclude explicit publish_to:none.
+    return {
+        name: package for name, package in preflight.workspace_packages(root).items()
+        if not re.search(r'^publish_to:[ \t]*([\'"]?)none\1[ \t]*(?:#.*)?$',
+                         (root / package.member / 'pubspec.yaml').read_text(), re.M)
+    }
+
+
 class SourceCiTest(unittest.TestCase):
     def test_exact_successful_push_main_is_release_eligible(self):
         self.assertEqual(preflight.source_ci(ci(), 'checked-sha').status, 'passed')
@@ -77,11 +93,25 @@ class SourceCiTest(unittest.TestCase):
                                             'checked-sha').status, 'failed')
 
     def test_all_publication_workflows_require_source_ci_before_dependencies(self):
-        for package in ['wayfinder', 'wayfinder-embeddings', 'wayfinder-drift', 'wayfinder-cli']:
-            text = (preflight.ROOT / f'.github/workflows/publish-{package}.yml').read_text()
-            self.assertLess(text.index('python3 tool/ci/verify-release-ci.py'),
-                            text.index('run: dart pub get'))
-            self.assertIn('actions: read', text)
+        packages = upload_packages(preflight.ROOT)
+        self.assertEqual(len(packages), 5)
+        for package in packages:
+            with self.subTest(package=package):
+                workflow = f'publish-{package.replace("_", "-")}.yml'
+                text = (preflight.ROOT / '.github/workflows' / workflow).read_text()
+                self.assertNotIn('pull_request:', text)
+                self.assertIn('cancel-in-progress: false', text)
+                self.assertNotIn('ubuntu-slim', text)
+                self.assertNotIn('macos', text.casefold())
+                verify, publish = text.split('\n  publish:\n')
+                self.assertIn('actions: read', verify)
+                self.assertNotIn('id-token: write', verify)
+                self.assertIn('needs: verify', publish)
+                self.assertIn('id-token: write', publish)
+                steps = verify.split('\n  verify:\n')[1].splitlines()
+                gate = '        run: python3 tool/ci/verify-release-ci.py'
+                self.assertIn(gate, steps)
+                self.assertLess(steps.index(gate), steps.index('      - run: dart pub get'))
 
     def test_publication_adapter_accepts_only_exact_push_main_success(self):
         spec = importlib.util.spec_from_file_location(
@@ -467,14 +497,74 @@ class PreflightPrerequisiteTest(unittest.TestCase):
         self.assertEqual(report['gates'][-1]['status'], 'passed')
 
 
-if __name__ == '__main__':
-    unittest.main()
-
 class SiblingPublicationTests(unittest.TestCase):
+    def test_comments_and_eof_preserve_every_cli_sibling_at_the_captured_commit(self):
+        root = publication.ROOT
+        expected = {'wayfinder', 'wayfinder_embeddings', 'wayfinder_drift'}
+        original = (root / publication.CLI / 'pubspec.yaml').read_text()
+
+        def read_commit(checkout, sha, path):
+            self.assertEqual((checkout, sha), (root, 'captured'))
+            if path == 'packages/wayfinder_cli/pubspec.yaml':
+                return text.encode()
+            return (root / path).read_bytes()
+
+        for text in (original, original.replace('\ndependencies:', '\ndependencies: # constraints'),
+                     original.replace('\n  wayfinder: ^', '\n# Core\n  wayfinder: ^'),
+                     'name: wayfinder_cli\nversion: 1.0.0\ndependencies:\n'
+                     '  wayfinder_embeddings: any\n  wayfinder_drift: any\n  wayfinder: any'):
+            with self.subTest(text=text), mock.patch.object(
+                    publication, 'committed_bytes', side_effect=read_commit):
+                versions = publication.prepared_versions(root, 'captured')
+                self.assertEqual(set(versions), expected)
+                gate = publication.hosted_dependencies(versions, lambda _: set())
+                self.assertEqual(gate.status, 'blocked')
+                self.assertEqual(gate.details['unpublished'],
+                                 [f'{name} {versions[name]}' for name in sorted(expected)])
+                graph = {'root': 'wayfinder_cli', 'packages': [
+                    {'name': name, 'source': 'hosted', 'version': version}
+                    for name, version in versions.items()
+                ]}
+                publication.check_hosted_graph(graph, versions)
+                graph['packages'][0]['version'] = '0.0.0'
+                with self.assertRaisesRegex(ValueError, 'prepared version'):
+                    publication.check_hosted_graph(graph, versions)
+
+    def test_plain_constraints_and_map_entries_survive_comments(self):
+        text = ('dependencies: # direct\n# comment\n  flutter:\n    sdk: flutter\n'
+                '  wayfinder: ^1.0.0  # core\n\n  other: any\n'
+                'dev_dependencies:\n  test: any')
+        self.assertEqual(publication.dependencies(text),
+                         {'flutter': '', 'wayfinder': '^1.0.0', 'other': 'any'})
+
+    def test_unsupported_or_ambiguous_dependency_declarations_are_rejected(self):
+        for text in ('dependencies: {wayfinder: any}', 'dependencies: *alias',
+                     '  dependencies:\n    wayfinder: any',
+                     '"dependencies":\n  wayfinder: any', 'dependencies:\n  "wayfinder": any',
+                     'dependencies:\n    wayfinder: any', 'dependencies:\n  <<: *deps',
+                     'dependencies:\n  wayfinder: any\n  wayfinder: any',
+                     'dependencies:\n  wayfinder: any\ndependencies:\n  other: any'):
+            with self.subTest(text=text), self.assertRaises(ValueError):
+                publication.dependencies(text)
+
+    def test_duplicate_package_keys_are_rejected_even_with_unsupported_values(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            (root / 'pubspec.yaml').write_text('workspace:\n  - core\n')
+            (root / 'core').mkdir()
+            pubspec = root / 'core/pubspec.yaml'
+            for duplicate in ("name: 'other'", "version: '2.0.0'", 'version: # missing'):
+                pubspec.write_text(f'name: core\nversion: 1.0.0\n{duplicate}\n')
+                with self.subTest(duplicate=duplicate), self.assertRaisesRegex(
+                        ValueError, 'Duplicate top-level pubspec key'):
+                    publication.workspace_packages(root)
+
     def test_new_workspace_dependency_is_discovered_without_a_second_list(self):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
-            (root / 'pubspec.yaml').write_text('workspace:\n  - cli\n  - added\n')
+            (root / 'pubspec.yaml').write_text(
+                'workspace: # members\n  - cli\n# another\n  - added\n'
+                'topics:\n  - unrelated\n')
             for member, name, deps in [('cli', 'cli', '  added: ^2.0.0\n  http: ^1.0.0\n'),
                                        ('added', 'added', '')]:
                 (root / member).mkdir()
@@ -496,6 +586,13 @@ class SiblingPublicationTests(unittest.TestCase):
                          {'wayfinder_embeddings': embeddings})
         self.assertEqual(publication.sibling_versions('wayfinder_cli')['wayfinder_drift'],
                          driver.version)
+
+    def test_malformed_registry_metadata_cannot_count_as_an_empty_list(self):
+        for body in BAD_METADATA:
+            with self.subTest(body=body), mock.patch(
+                    'urllib.request.urlopen', return_value=io.BytesIO(body.encode())):
+                with self.assertRaises(ValueError):
+                    publication.listed_versions('example')
 
     def test_retracted_versions_are_not_publication_prerequisites(self):
         response = mock.MagicMock()
@@ -530,9 +627,12 @@ class PublicationShellTest(unittest.TestCase):
         curl = binaries / 'curl'
         curl.write_text(f'#!{sys.executable}\n' + textwrap.dedent('''\
             import os, pathlib, sys
+            status = os.environ['PUB_STATUS']
+            if status in ('timeout', 'offline'):
+                sys.exit(28 if status == 'timeout' else 7)
             pathlib.Path(sys.argv[sys.argv.index('--output') + 1]).write_bytes(
                 pathlib.Path(os.environ['PUB_RESPONSE']).read_bytes())
-            print(os.environ['PUB_STATUS'], end='')
+            print(status, end='')
             '''))
         curl.chmod(0o755)
         network = self.root / 'network'
@@ -551,15 +651,6 @@ class PublicationShellTest(unittest.TestCase):
                                 PUB_RESPONSE=str(self.metadata), PUB_STATUS='200',
                                 GITHUB_WORKSPACE=str(self.root), GITHUB_OUTPUT=str(self.output))
 
-    def _upload_packages(self):
-        # Registry/floor/sibling checks still include every workspace member;
-        # only publication workflow assertions exclude explicit publish_to:none.
-        return {
-            name: package for name, package in preflight.workspace_packages(self.root).items()
-            if not re.search(r'^publish_to:[ \t]*([\'"]?)none\1[ \t]*(?:#.*)?$',
-                             (self.root / package.member / 'pubspec.yaml').read_text(), re.M)
-        }
-
     def test_unpublished_members_remain_registered_without_upload_workflows(self):
         manifest = self.root / 'pubspec.yaml'
         manifest.write_text(manifest.read_text().replace(
@@ -569,10 +660,10 @@ class PublicationShellTest(unittest.TestCase):
         (private / 'pubspec.yaml').write_text(
             'name: private_example\nversion: 0.1.0\npublish_to: "none"\n')
         self.assertIn('private_example', preflight.workspace_packages(self.root))
-        self.assertNotIn('private_example', self._upload_packages())
+        self.assertNotIn('private_example', upload_packages(self.root))
 
     def test_all_upload_workflow_checks_skip_occupied_versions_including_retracted(self):
-        for package, (member, version, _) in self._upload_packages().items():
+        for package, (member, version, _) in upload_packages(self.root).items():
             workflow = (preflight.ROOT / '.github/workflows' /
                         f'publish-{package.replace("_", "-")}.yml').read_text()
             section = workflow.split('      - name: Check whether pub.dev already has this version\n', 1)[1]
@@ -593,7 +684,7 @@ class PublicationShellTest(unittest.TestCase):
                     self.assertEqual(self.output.read_text(), f'published={expected}\n')
 
     def test_sibling_workflow_commands_reject_retracted_versions_and_accept_usable_versions(self):
-        for package in self._upload_packages():
+        for package in upload_packages(self.root):
             versions = preflight.sibling_versions(package, self.root)
             if not versions:
                 continue
@@ -613,9 +704,27 @@ class PublicationShellTest(unittest.TestCase):
                         for name, version in versions.items():
                             self.assertIn(f'{name} {version}', result.stderr)
 
+    def test_upload_probe_rejects_unexpected_status_redirects_and_transport_errors(self):
+        self.metadata.write_text(json.dumps({'versions': []}))
+        for status in ('201', '302', '307', '500', 'offline', 'timeout'):
+            with self.subTest(status=status):
+                result = subprocess.run(
+                    ['bash', 'tool/ci/pub-version-published.sh', 'wayfinder', '1.0.0'],
+                    cwd=self.root, env=dict(self.environment, PUB_STATUS=status),
+                    capture_output=True, text=True)
+                self.assertNotEqual(result.returncode, 0)
+                self.assertEqual(result.stdout, '')
+
     def test_upload_probe_fails_closed_on_unreadable_metadata(self):
-        self.metadata.write_text('not JSON\n')
-        result = subprocess.run(['bash', 'tool/ci/pub-version-published.sh', 'wayfinder', '1.0.0'],
-                                cwd=self.root, env=self.environment, capture_output=True, text=True)
-        self.assertNotEqual(result.returncode, 0)
-        self.assertNotIn('published=false', result.stdout)
+        for body in BAD_METADATA:
+            with self.subTest(body=body):
+                self.metadata.write_text(body)
+                result = subprocess.run(
+                    ['bash', 'tool/ci/pub-version-published.sh', 'wayfinder', '1.0.0'],
+                    cwd=self.root, env=self.environment, capture_output=True, text=True)
+                self.assertNotEqual(result.returncode, 0)
+                self.assertEqual(result.stdout, '')
+
+
+if __name__ == '__main__':
+    unittest.main()

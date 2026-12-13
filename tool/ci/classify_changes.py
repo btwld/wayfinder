@@ -254,9 +254,12 @@ def _names(variable: str) -> set[str]:
 
 
 def require_from_env() -> int:
+    run = os.environ.get('RUN')
+    if run not in ('true', 'false'):
+        raise ValueError(f'RUN must be true or false, got {run!r}.')
     status, message = evaluate(
         changes=os.environ['CHANGES'],
-        run=os.environ.get('RUN', '') == 'true',
+        run=run == 'true',
         results=_parse_results(os.environ.get('RESULTS', '')),
         may_skip=_names('MAY_SKIP'),
         always_run=_names('ALWAYS_RUN'),

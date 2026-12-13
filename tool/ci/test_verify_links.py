@@ -68,6 +68,49 @@ class LinkRulesTest(unittest.TestCase):
         files['docs/a.md'] = '[bundle-absolute](/b.md)\n'
         self.assertEqual(self.issues(files), [('link-resolves', 'docs/a.md', 1)])
 
+    def test_wrapped_destinations_keep_their_opening_line_and_page(self):
+        source = 'knowledge/architecture/a.md'
+        target = '../retrieval/article.md'
+        files = {
+            source: f'# Page\n[related](\n  {target}#text\n)\n',
+            'knowledge/retrieval/article.md': '# Text\n',
+        }
+        self.assertEqual(self.issues(files), [])
+        files[source] = files[source].replace('#text', '#absent')
+        self.assertEqual(self.issues(files), [('anchor-names-a-heading', source, 2)])
+        for space in ('', '\n', '\n    '):
+            files[source] = f'Before\n[related]({space}../retrieval/missing-trial.md)\n'
+            self.assertEqual(self.issues(files), [('link-resolves', source, 2)])
+
+    def test_loose_list_paragraphs_and_nested_items_keep_their_links(self):
+        text = (
+            '1. Parent\n\n'
+            '    [Child](missing.md)\n\n'
+            '    - [Nested](\n      nested.md)\n\n'
+            '          [Code](ignored.md)\n\n'
+            '    [Wrapped](\n    wrapped.md)\n\n'
+            'Outside the list.\n\n'
+            '    [Code](ignored.md)\n'
+        )
+        self.assertEqual(
+            [(ref.line, ref.written) for ref in links.markdown_references('a.md', text)],
+            [(3, 'missing.md'), (5, 'nested.md'), (10, 'wrapped.md')],
+        )
+
+    def test_wrapped_links_do_not_cross_code_or_blank_lines(self):
+        text = (
+            '~~~\n[dead](\nmissing.md)\n~~~\n'
+            'Inline `[dead](\nmissing.md)`\n\n'
+            '    [dead](\n    missing.md)\n\n'
+            '[dead](\n\nmissing.md)\n'
+            '[dead](\n~~~\n~~~\nmissing.md)\n'
+            '![image](\n<ok.png> "A title") [next](b.md)\n'
+        )
+        self.assertEqual(
+            [(ref.line, ref.written) for ref in links.markdown_references('a.md', text)],
+            [(18, 'ok.png'), (19, 'b.md')],
+        )
+
     def test_a_missing_target_and_a_target_above_the_root_are_issues(self):
         tree = self.tree({
             'docs/a.md': 'text\n[gone](nope.md)\n\n[outside](../../outside.md)\n',

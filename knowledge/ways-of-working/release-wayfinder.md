@@ -91,8 +91,11 @@ successful push/main CI for the exact commit and hosted-dependency checks; the
 three-platform native and public installer gates apply when native distribution
 resumes.
 
-1. Merge the preparation change and obtain successful source CI for that
-   exact commit, including all three native platforms.
+For a hosted-only release, stop after step 4.
+
+1. Merge the preparation change and verify a successful push to `main` for
+   that exact commit. For native distribution also require successful builds
+   on all three supported platforms.
 2. Publish `wayfinder-core-v<version>`, then
    `wayfinder_embeddings-v<version>` at the same checked commit and wait for
    each package to become available on pub.dev. Then publish
@@ -103,7 +106,7 @@ resumes.
    overrides), analyze it and run `dart pub publish --dry-run`.
 4. Publish `wayfinder-v<version>` at the same checked commit and wait for CLI
    package publication.
-5. Dispatch **Distribute Wayfinder native release** against
+5. Only after native distribution resumes, dispatch **Distribute Wayfinder native release** against
    `wayfinder-v<version>` with that successful source CI run ID, then verify
    the public installer jobs.
 
