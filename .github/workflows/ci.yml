@@ -274,12 +274,22 @@ jobs:
       - if: runner.os != 'Linux'
         run: dart test --concurrency=2 --exclude-tags native
       - run: dart run tool/prepare_model.dart
+      # Windows JIT looks under the checkout, but the hook stores its
+      # verified DLLs under the resolved package in the pub cache. Keep the
+      # override out of the relocated bundle and installer checks.
+      - id: windows-llama
+        if: runner.os == 'Windows'
+        working-directory: .
+        run: python tool/ci/llamadart-native-cache.py --windows-modules
       # The explicit requirement flag makes missing inference prerequisites fail.
       - run: dart test --concurrency=2 --tags native
         env:
           WAYFINDER_REQUIRE_NATIVE: "1"
+          LLAMADART_BACKEND_MODULE_DIR: ${{ steps.windows-llama.outputs.modules }}
       - run: dart test
         working-directory: packages/wayfinder_cli
+        env:
+          LLAMADART_BACKEND_MODULE_DIR: ${{ steps.windows-llama.outputs.modules }}
       - run: dart run tool/build_wayfinder.dart --offline
         working-directory: .
       - run: python tool/verify_wayfinder.py build/wayfinder/bundle --output="$RUNNER_TEMP/wayfinder-native.json"
@@ -289,10 +299,14 @@ jobs:
         shell: bash
         working-directory: .
       - run: dart run tool/evaluate_knowledge_cases.dart "$RUNNER_TEMP/knowledge-cases.json"
+        env:
+          LLAMADART_BACKEND_MODULE_DIR: ${{ steps.windows-llama.outputs.modules }}
         shell: bash
       # Memory gates every OKF run against the baseline. Drift and ObjectBox
       # run only findSimilar, gated against the same values and exact ranking.
       - name: Gate OKF retrieval on the memory store
+        env:
+          LLAMADART_BACKEND_MODULE_DIR: ${{ steps.windows-llama.outputs.modules }}
         shell: bash
         run: >-
           dart run tool/evaluate_okf_retrieval.dart --no-timing
@@ -303,6 +317,7 @@ jobs:
         shell: bash
         working-directory: packages/wayfinder_drift
         env:
+          LLAMADART_BACKEND_MODULE_DIR: ${{ steps.windows-llama.outputs.modules }}
           WAYFINDER_EMBEDDING_MODEL: ../wayfinder_embeddings/models/embedding.gguf
         run: >-
           dart run tool/evaluate_okf_retrieval.dart --stores=drift --no-timing
@@ -310,6 +325,8 @@ jobs:
           --baseline=../wayfinder_embeddings/fixtures/benchmarks/okf_retrieval_baseline.json
           --output="$RUNNER_TEMP/okf-drift.json"
       - name: Gate the 160-query comparison fixture on both splits
+        env:
+          LLAMADART_BACKEND_MODULE_DIR: ${{ steps.windows-llama.outputs.modules }}
         shell: bash
         run: |
           status=0

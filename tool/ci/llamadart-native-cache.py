@@ -7,11 +7,14 @@ extracted libraries there without hashing them again, so the key names the
 llamadart version and its native release exactly, and a restored cache never
 stands in for another release. Run it from the workspace after `dart pub get`;
 it appends `path=` and `key=` lines to $GITHUB_OUTPUT, or prints them.
+After a Windows x64 build, --windows-modules locates its CPU backend for
+Dart source checks. A packaged application must find its own libraries.
 """
 import json
 import os
 from pathlib import Path
 import re
+import sys
 import urllib.parse
 import urllib.request
 
@@ -35,10 +38,20 @@ tag = re.search(r"^const llamaCppTag = '([^']+)';",
 if version is None or tag is None:
     raise SystemExit(f'Cannot read the llamadart version or its native release '
                      f'from {package}')
-lines = [
-    f'path={package / ".dart_tool" / "llamadart" / "native_bundles"}',
-    f'key=llamadart-{version[1]}-native-{tag[1]}',
-]
+cache = package / '.dart_tool' / 'llamadart' / 'native_bundles'
+if sys.argv[1:] == ['--windows-modules']:
+    modules = cache / tag[1] / 'windows-x64' / 'extracted'
+    names = [path.name for path in modules.glob('*.dll') if path.is_file()]
+    for library in ('llama', 'ggml-cpu'):
+        if not any(re.fullmatch(rf'{library}(?:-[^.]+)?\.dll', name, re.I)
+                   for name in names):
+            raise SystemExit(f'Missing {library} module in {modules}')
+    lines = [f'modules={modules}']
+else:
+    lines = [
+        f'path={cache}',
+        f'key=llamadart-{version[1]}-native-{tag[1]}',
+    ]
 output = os.environ.get('GITHUB_OUTPUT')
 if output:
     with open(output, 'a', encoding='utf-8') as file:

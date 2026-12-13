@@ -1,9 +1,11 @@
 """Path classification and the required check, without network or Dart."""
 
 import importlib.util
+import json
 import os
 from pathlib import Path
 import subprocess
+import sys
 import tempfile
 import unittest
 
@@ -406,6 +408,58 @@ class WorkflowContractTest(unittest.TestCase):
         self.assertNotIn('run-id:', archives)
         self.assertLess(archives.index('python3 tool/ci/verify-distribution.py build/distribution'),
                         archives.index('name: wayfinder-distribution'))
+
+    def test_windows_module_lookup_uses_only_the_resolved_release(self):
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            script = root / 'tool/ci/llamadart-native-cache.py'
+            script.parent.mkdir(parents=True)
+            script.write_bytes((ROOT / 'tool/ci' / script.name).read_bytes())
+            package = root / 'pub cache/llamadart'
+            pins = package / 'lib/src/hook/native_release_pins.dart'
+            pins.parent.mkdir(parents=True)
+            pins.write_text("const llamaCppTag = 'v1';")
+            (package / 'pubspec.yaml').write_text('version: 1.0.0')
+            config = root / '.dart_tool/package_config.json'
+            config.parent.mkdir()
+            config.write_text(json.dumps({'packages': [
+                {'name': 'llamadart', 'rootUri': package.as_uri()},
+            ]}))
+            cache = package / '.dart_tool/llamadart/native_bundles'
+            for tag in ('v1', 'v2'):
+                modules = cache / tag / 'windows-x64/extracted'
+                modules.mkdir(parents=True)
+                (modules / 'llama.dll').touch()
+                if tag == 'v2':
+                    (modules / 'ggml-cpu.dll').touch()
+            command = [sys.executable, str(script), '--windows-modules']
+            env = dict(os.environ, GITHUB_OUTPUT='')
+            missing = subprocess.run(command, env=env, text=True, capture_output=True)
+            self.assertNotEqual(missing.returncode, 0)
+            self.assertIn('Missing ggml-cpu', missing.stderr)
+            pinned = cache / 'v1/windows-x64/extracted'
+            (pinned / 'ggml-cpu-haswell.dll').touch()
+            self.assertEqual(subprocess.check_output(command, env=env, text=True).strip(),
+                             f'modules={pinned}')
+
+    def test_windows_dart_uses_pinned_modules_only_for_source_checks(self):
+        ci = (ROOT / '.github/workflows/ci.yml').read_text(encoding='utf-8')
+        native = _job_section(ci, 'native-retrieval:')
+        setting = 'LLAMADART_BACKEND_MODULE_DIR: ${{ steps.windows-llama.outputs.modules }}'
+        self.assertNotIn('GITHUB_ENV', native)
+        self.assertIn("- id: windows-llama\n        if: runner.os == 'Windows'", native)
+        self.assertLess(native.index('tool/prepare_model.dart'), native.index('- id: windows-llama'))
+        self.assertLess(native.index('- id: windows-llama'), native.index('--tags native'))
+        for step in native.split('\n      - ')[1:]:
+            jit = any(command in step for command in (
+                'dart test --concurrency=2 --tags native',
+                'dart test\n        working-directory: packages/wayfinder_cli',
+                'dart run tool/evaluate_knowledge_cases.dart',
+                'dart run tool/evaluate_okf_retrieval.dart',
+                'dart run tool/benchmark_retrieval.dart',
+            ))
+            self.assertEqual(setting in step, jit, step)
+        self.assertEqual(native.count(setting), 6)
 
     def test_native_verifier_uses_extension_capable_python(self):
         ci = (ROOT / '.github/workflows/ci.yml').read_text(encoding='utf-8')
