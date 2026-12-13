@@ -4,6 +4,7 @@ import 'package:path/path.dart' as p;
 import 'package:sqlite3/sqlite3.dart';
 import 'package:test/test.dart';
 import 'package:wayfinder/project.dart';
+import 'package:wayfinder_drift/src/sqlite_generation_file.dart';
 import 'package:wayfinder_drift/wayfinder_drift.dart';
 import 'package:wayfinder_embeddings/knowledge_store.dart';
 import 'package:wayfinder_storage_testing/wayfinder_storage_testing.dart';
@@ -98,7 +99,10 @@ void main() {
     test('rejects an unknown $pragma and rebuilds on index', () async {
       final result = await store.index(bundle);
       final generation = currentGeneration(result.index);
-      final db = sqlite3.open(p.join(generation.path, format.marker));
+      final db = openGenerationFile(
+        File(p.join(generation.path, format.marker)),
+        OpenMode.readWrite,
+      );
       try {
         db.execute('PRAGMA $pragma = 999');
       } finally {

@@ -8,6 +8,7 @@ import 'package:wayfinder_embeddings/knowledge_store.dart';
 import 'package:wayfinder_embeddings/storage_driver.dart';
 
 import 'float32_vector.dart' show hasBoundedCosineScale;
+import 'sqlite_generation_file.dart';
 import 'sqlite_vec.dart';
 
 /// Stores an immutable generation in an `index.sqlite` file using sqlite-vec.
@@ -38,7 +39,7 @@ final class SqliteGenerationFormat implements GenerationFormat {
     final file = File.fromUri(staged.uri.resolve('$marker.tmp'));
     // Readers use native candidates only when every row's scale is bounded.
     final bounded = data.vectors.every(hasBoundedCosineScale);
-    final database = _openWithVec(file.path, OpenMode.readWriteCreate);
+    final database = _openWithVec(file, OpenMode.readWriteCreate);
     try {
       database.execute('PRAGMA journal_mode = DELETE');
       database.execute('PRAGMA synchronous = FULL');
@@ -84,7 +85,7 @@ final class SqliteGenerationFormat implements GenerationFormat {
     final file = File.fromUri(generation.uri.resolve(marker));
     if (!await file.exists()) throw const GenerationGone();
 
-    final database = _openWithVec(file.path, OpenMode.readOnly);
+    final database = _openWithVec(file, OpenMode.readOnly);
     try {
       final applicationId = database.select('PRAGMA application_id');
       if (applicationId.single.columnAt(0) != _applicationId ||
@@ -123,7 +124,7 @@ final class SqliteGenerationFormat implements GenerationFormat {
   }
 }
 
-Database _openWithVec(String path, OpenMode mode) {
+Database _openWithVec(File file, OpenMode mode) {
   try {
     registerSqliteVec();
   } catch (error) {
@@ -132,14 +133,7 @@ Database _openWithVec(String path, OpenMode mode) {
   final readOnly = mode == OpenMode.readOnly;
   final Database database;
   try {
-    database = readOnly
-        // A published generation never changes, so readers skip locking.
-        ? sqlite3.open(
-            Uri.file(path).replace(query: 'immutable=1').toString(),
-            mode: mode,
-            uri: true,
-          )
-        : sqlite3.open(path, mode: mode);
+    database = openGenerationFile(file, mode);
   } on SqliteException catch (error) {
     if (readOnly && error.resultCode == SqlError.SQLITE_CANTOPEN) {
       // SQLite's SQLITE_CANTOPEN includes the race with generation cleanup.
