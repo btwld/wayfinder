@@ -116,10 +116,19 @@ runs resolve their own assets independently of the current working directory.
 
 Titles/headings are part of document embedding inputs. Other metadata and
 citation-only updates can refresh without inference. Passage shifts can change
-IDs and cause additional re-encoding. An unchanged index returns without
-opening the model or writing a generation. `--force` rebuilds from scratch
+IDs and cause additional re-encoding. An unchanged index in the preferred
+format needs no new generation. `--force` rebuilds from scratch
 into a new generation, which replaces the old one only when it completes;
 searches meanwhile keep reading the old one.
+
+Use `wayfinder index --progress` to see foreground progress on stderr, even
+with `--output=json`. For example, `Progress [2/3] embedding 32/33` means the
+second of three selected bundles has embedded 32 of 33 inputs that need
+new vectors. An unchanged index may report only `scanning`. A format
+conversion can go from `scanning` to `publishing` without loading the model.
+Wait for the command's result and exit code to determine success.
+`--detach` ignores `--progress`.
+
 `--detach` returns at once and indexes in a background process only when the
 bundle changed; the refresh hooks use it. One background index runs per
 machine: while one runs, `--detach` reports it and starts nothing. A background

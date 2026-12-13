@@ -11,6 +11,7 @@ import 'package:wayfinder/wayfinder.dart';
 import 'package:wayfinder_cli/src/cli.dart';
 import 'package:wayfinder_cli/src/mcp_server.dart';
 import 'package:wayfinder_cli/src/messages.dart';
+import 'package:wayfinder_cli/src/update.dart';
 import 'package:wayfinder_cli/src/version.dart';
 import 'package:wayfinder_drift/wayfinder_drift.dart';
 import 'package:wayfinder_embeddings/knowledge_store.dart';
@@ -743,6 +744,7 @@ void main() {
       out: output.add,
       err: errors.add,
       knowledge: () => knowledge,
+      notices: false,
       spawnDetached: (arguments) async => spawned.add(arguments),
       backgroundLimit: backgroundLimit,
       bundlePoll: bundlePoll,
@@ -774,6 +776,120 @@ void main() {
       expect(knowledge.forced, [false, true]);
     });
 
+    test('--progress is an index-only opt-in flag', () async {
+      expect(await cli.run(['index', '--help']), 0);
+      expect(output.single, contains('--progress'));
+      expect(output.single, contains('stderr'));
+      expect(await cli.run(['index', '.', '--no-progress']), 2);
+      expect(await cli.run(['search', 'query', '--progress']), 2);
+      expect(retrievalOpens, 0);
+    });
+
+    for (final format in ['text', 'json']) {
+      test(
+        '--progress streams before the $format result without changing it',
+        () async {
+          final args = ['index', 'odd\npath', '--force', '--output=$format'];
+          final baseline = knowledgeIn('current', unindexed: ['only.pdf']);
+          expect(await indexCli(baseline).run(args), 0);
+          final expected = output.toList();
+          final warnings = errors.toList();
+          expect(warnings, format == 'json' ? isEmpty : hasLength(1));
+          output.clear();
+          errors.clear();
+
+          final hold = Completer<void>();
+          final store = knowledgeIn(
+            'current',
+            hold: hold,
+            unindexed: ['only.pdf'],
+          );
+          final run = indexCli(store).run([...args, '--progress']);
+          await store.started.future;
+          const progress = [
+            'Progress [1/1] scanning',
+            'Progress [1/1] loading',
+            'Progress [1/1] embedding 0/33',
+            'Progress [1/1] embedding 32/33',
+            'Progress [1/1] embedding 33/33',
+            'Progress [1/1] publishing',
+          ];
+          try {
+            expect(output, isEmpty);
+            expect(errors, progress);
+          } finally {
+            hold.complete();
+          }
+          expect(await run, 0);
+          expect(output, expected);
+          expect(errors, [...progress, ...warnings]);
+        },
+      );
+    }
+
+    test('a current scan and release notice stay off JSON stdout', () async {
+      final command = WayfinderCli(
+        out: output.add,
+        err: errors.add,
+        notices: true,
+        knowledge: () => knowledgeIn('current'),
+        releases: () => ReleaseChecker(
+          dataDirectory: data,
+          fetch: () async => [
+            {'tag_name': 'wayfinder-v99.0.0'},
+          ],
+        ),
+      );
+      expect(
+        await command.run(['index', '.', '--progress', '--output=json']),
+        0,
+      );
+      expect(jsonDecode(output.single), containsPair('current', true));
+      expect(errors, ['Progress [1/1] scanning', contains('99.0.0')]);
+    });
+
+    test(
+      'a failing progress sink is disabled without losing warnings',
+      () async {
+        var attempts = 0;
+        final command = WayfinderCli(
+          out: output.add,
+          err: (line) {
+            if (line.startsWith('Progress ')) {
+              attempts++;
+              throw StateError('Sink closed');
+            }
+            errors.add(line);
+          },
+          notices: false,
+          knowledge: () => knowledgeIn('stale', unindexed: ['only.pdf']),
+        );
+        expect(await command.run(['index', '.', '--progress']), 0);
+        expect(attempts, 1);
+        expect(output.first, startsWith('Indexed '));
+        expect(errors.single, contains('1 file is not indexed'));
+      },
+    );
+
+    test('publishing can precede an error with no JSON result', () async {
+      final hold = Completer<void>();
+      final store = knowledgeIn('stale', hold: hold);
+      final run = indexCli(
+        store,
+      ).run(['index', '.', '--progress', '--output=json']);
+      await store.started.future;
+      hold.completeError(StateError('Write failed.'));
+      expect(await run, 2);
+      expect(output, isEmpty);
+      expect(errors, [
+        'Progress [1/1] scanning',
+        'Progress [1/1] loading',
+        'Progress [1/1] embedding 0/0',
+        'Progress [1/1] publishing',
+        'wayfinder: Write failed.',
+      ]);
+    });
+
     for (final (state, message, starts) in [
       ('current', 'is current', false),
       ('stale', 'in the background', true),
@@ -781,7 +897,9 @@ void main() {
     ]) {
       test('--detach on a $state index', () async {
         expect(
-          await indexCli(knowledgeIn(state)).run(['index', '.', '--detach']),
+          await indexCli(
+            knowledgeIn(state),
+          ).run(['index', '.', '--detach', '--progress']),
           0,
         );
         expect(output.single, contains(message));
@@ -894,15 +1012,21 @@ void main() {
 
     test('--detach --force always rebuilds and reports JSON', () async {
       expect(
-        await indexCli(
-          knowledgeIn('current'),
-        ).run(['index', '.', '--detach', '--force', '--output=json']),
+        await indexCli(knowledgeIn('current')).run([
+          'index',
+          '.',
+          '--detach',
+          '--force',
+          '--output=json',
+          '--progress',
+        ]),
         0,
       );
       expect(spawned, [
         ['index', p.normalize(p.absolute('.')), '--background', '--force'],
       ]);
       expect(jsonDecode(output.single), {'bundle': '.', 'detached': 'started'});
+      expect(errors, isEmpty);
     });
 
     test('one background index runs per machine', () async {
@@ -927,8 +1051,12 @@ void main() {
       }
       expect(await background, 0);
       final next = knowledgeIn('stale');
-      expect(await indexCli(next).run(['index', '.', '--background']), 0);
+      expect(
+        await indexCli(next).run(['index', '.', '--background', '--progress']),
+        0,
+      );
       expect(next.forced, [false]);
+      expect(errors, isEmpty);
     });
 
     test('a background index stops at its time limit', () async {
@@ -1007,8 +1135,7 @@ void main() {
     );
 
     test(
-      '--detach checks an explicit model setting before it reports a current '
-      'index',
+      'compiled index checks the model override and survives stderr failure',
       () async {
         final temp = await Directory.systemTemp.createTemp('wayfinder-model-');
         addTearDown(() => temp.delete(recursive: true));
@@ -1052,31 +1179,60 @@ void main() {
           'bin',
           Platform.isWindows ? 'wayfinder.exe' : 'wayfinder',
         );
-        Future<ProcessResult> detach({String? model}) => Process.run(
+        final environment = {
+          for (final entry in Platform.environment.entries)
+            if (entry.key != 'KNOWLEDGE_EMBEDDING_MODEL' &&
+                entry.key != 'WAYFINDER_EMBEDDING_MODEL')
+              entry.key: entry.value,
+          'WAYFINDER_DATA_DIR': data.path,
+          'WAYFINDER_NO_UPDATE_CHECK': '1',
+        };
+        Future<ProcessResult> run(String flag, [String? model]) => Process.run(
           executable,
-          ['index', bundle.path, '--detach', '--output=json'],
-          environment: {
-            for (final entry in Platform.environment.entries)
-              if (entry.key != 'KNOWLEDGE_EMBEDDING_MODEL' &&
-                  entry.key != 'WAYFINDER_EMBEDDING_MODEL')
-                entry.key: entry.value,
-            'WAYFINDER_DATA_DIR': data.path,
-            'WAYFINDER_NO_UPDATE_CHECK': '1',
-            'WAYFINDER_EMBEDDING_MODEL': ?model,
-          },
+          ['index', bundle.path, flag, '--output=json'],
+          environment: {...environment, 'WAYFINDER_EMBEDDING_MODEL': ?model},
           includeParentEnvironment: false,
         );
-        final current = await detach();
+        final current = await run('--detach');
         expect(current.exitCode, 0, reason: '${current.stderr}');
         expect(
           jsonDecode(current.stdout as String),
           containsPair('detached', 'current'),
         );
 
-        final result = await detach(model: p.join(temp.path, 'missing.gguf'));
+        final missing = p.join(temp.path, 'missing.gguf');
+        final result = await run('--detach', missing);
         expect(result.exitCode, 2, reason: '${result.stdout}');
         expect(result.stderr, contains('missing.gguf'));
         expect(result.stdout, isNot(contains('current')));
+        final foreground = await run('--progress', missing);
+        expect(foreground.exitCode, 2);
+        expect(foreground.stderr, result.stderr);
+        expect(foreground.stdout, isEmpty);
+
+        // Fail stderr deterministically without racing a pipe close.
+        if (Platform.isLinux && File('/dev/full').existsSync()) {
+          final full = await Process.run(
+            'sh',
+            [
+              '-c',
+              r'exec "$@" 2>/dev/full',
+              'sh',
+              executable,
+              'index',
+              bundle.path,
+              '--progress',
+              '--output=json',
+            ],
+            environment: environment,
+            includeParentEnvironment: false,
+          );
+          expect(full.exitCode, 0);
+          expect(
+            jsonDecode(full.stdout as String),
+            containsPair('current', true),
+          );
+        }
       },
       timeout: const Timeout(Duration(minutes: 3)),
     );
@@ -1133,6 +1289,19 @@ void main() {
       try {
         expect(await command.run(['index', bundle.path]), 2);
         expect(errors.single, contains('Index is busy'));
+        final busy = errors.single;
+        errors.clear();
+        expect(
+          await command.run([
+            'index',
+            bundle.path,
+            '--progress',
+            '--output=json',
+          ]),
+          2,
+        );
+        expect(errors, [busy]);
+        expect(output, isEmpty);
         errors.clear();
         expect(
           await command.run([
@@ -1430,6 +1599,22 @@ class _IndexKnowledge extends WayfinderKnowledgeStore {
     WayfinderCancellation? cancel,
   }) async {
     forced.add(force);
+    final current = state == 'current' && !force;
+    final total = force ? 33 : 0;
+    onProgress?.call(const IndexProgress(IndexPhase.scanning));
+    if (!current) {
+      onProgress?.call(const IndexProgress(IndexPhase.loading));
+      for (final completed in force ? [0, 32, 33] : [0]) {
+        onProgress?.call(
+          IndexProgress(
+            IndexPhase.embedding,
+            completed: completed,
+            total: total,
+          ),
+        );
+      }
+      onProgress?.call(const IndexProgress(IndexPhase.publishing));
+    }
     if (!started.isCompleted) started.complete();
     await hold?.future;
     return WayfinderIndexResult(
@@ -1437,11 +1622,11 @@ class _IndexKnowledge extends WayfinderKnowledgeStore {
       index: 'saved',
       warnings: warnings,
       unindexedFiles: unindexed,
-      embeddedChunks: 0,
+      embeddedChunks: total,
       removedChunks: 0,
-      writtenChunks: 0,
+      writtenChunks: total,
       elapsedMs: 0,
-      current: state == 'current' && !force,
+      current: current,
     );
   }
 }

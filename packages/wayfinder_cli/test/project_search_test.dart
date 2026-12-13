@@ -173,6 +173,24 @@ void main() {
       expect(knowledge.forced, [true, true]);
       final result = jsonDecode(output.single) as Map;
       expect(result['bundles'], hasLength(2));
+      expect(errors, isEmpty);
+      final baseline = output.single;
+      output.clear();
+      knowledge.forced.clear();
+      expect(
+        await cli.run(['index', '--force', '--output=json', '--progress']),
+        0,
+      );
+      expect(knowledge.forced, [true, true]);
+      expect(output.single, baseline);
+      expect(errors, [
+        for (final i in [1, 2]) ...[
+          'Progress [$i/2] scanning',
+          'Progress [$i/2] loading',
+          'Progress [$i/2] embedding 0/0',
+          'Progress [$i/2] publishing',
+        ],
+      ]);
     },
   );
   test('project index and search find the project from a subdirectory '
@@ -196,7 +214,35 @@ void main() {
   test('index can filter by bundle name', () async {
     expect(await cli.run(['index', '--bundle=flutter-dev-kit']), 0);
     expect(knowledge.indexed.map(p.basename), ['flutter-dev-kit']);
+    expect(errors, isEmpty);
+    knowledge.indexed.clear();
+    expect(await cli.run(['index', '--bundle=knowledge', '--progress']), 0);
+    expect(knowledge.indexed.map(p.basename), ['knowledge']);
+    expect(errors, ['Progress [1/1] scanning']);
   });
+  for (final format in ['text', 'json']) {
+    test('failure on the second bundle stops $format output', () async {
+      await Directory(p.join(project.path, 'third')).create();
+      await configure([...paths, 'third']);
+      knowledge.failIndex = 'knowledge';
+      expect(await cli.run(['index', '--progress', '--output=$format']), 2);
+      expect(knowledge.indexed.map(p.basename), [
+        'flutter-dev-kit',
+        'knowledge',
+      ]);
+      expect(errors, [
+        'Progress [1/3] scanning',
+        'Progress [1/3] publishing',
+        'Progress [2/3] scanning',
+        'wayfinder: Bundle changed. Run wayfinder index again.',
+      ]);
+      if (format == 'json') {
+        expect(output, isEmpty);
+      } else {
+        expect(output, [contains('flutter-dev-kit'), 'Saved locally: saved']);
+      }
+    });
+  }
   test(
     'malformed config refuses project search instead of searching a subset',
     () async {
@@ -361,6 +407,7 @@ class _ProjectKnowledge extends WayfinderKnowledgeStore {
   final forced = <bool>[];
   KnowledgeMetadataFilter? receivedFilters;
   bool staleIndex = false;
+  String? failIndex;
   final policies = <StaleIndexPolicy>[];
   bool related = false;
 
@@ -457,14 +504,26 @@ class _ProjectKnowledge extends WayfinderKnowledgeStore {
   }) async {
     indexed.add(bundle.root);
     forced.add(force);
+    onProgress?.call(const IndexProgress(IndexPhase.scanning));
+    if (bundle.name == failIndex) {
+      throw const WayfinderException('bundle-changed', 'Bundle changed.');
+    }
+    final migration = !force && bundle.name == 'flutter-dev-kit';
+    if (force) {
+      onProgress?.call(const IndexProgress(IndexPhase.loading));
+      onProgress?.call(const IndexProgress(IndexPhase.embedding));
+    }
+    if (force || migration) {
+      onProgress?.call(const IndexProgress(IndexPhase.publishing));
+    }
     return WayfinderIndexResult(
       bundle: bundle.root,
       index: 'saved',
       embeddedChunks: 0,
       removedChunks: 0,
-      writtenChunks: 0,
+      writtenChunks: migration ? 3 : 0,
       elapsedMs: 0,
-      current: true,
+      current: !force && !migration,
     );
   }
 }

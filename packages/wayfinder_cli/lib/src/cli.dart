@@ -282,6 +282,11 @@ class WayfinderCli {
             help: 'Discard the saved index and re-embed every passage.',
           )
           ..addFlag(
+            'progress',
+            negatable: false,
+            help: 'Show foreground indexing progress on stderr.',
+          )
+          ..addFlag(
             'detach',
             negatable: false,
             help:
@@ -683,10 +688,11 @@ class WayfinderCli {
         final results = <Map<String, Object?>>[];
         final knowledge = _knowledge();
         await verifyModelOverride();
-        for (final bundle in bundles) {
+        for (final (i, bundle) in bundles.indexed) {
           final result = await knowledge.index(
             bundle,
             force: command.flag('force'),
+            onProgress: _indexProgress(command, i + 1, bundles.length),
           );
           results.add({
             'name': bundle.name,
@@ -814,6 +820,7 @@ class WayfinderCli {
         final result = await knowledge.index(
           _explicitBundle(bundle),
           force: force,
+          onProgress: _indexProgress(command, 1, 1),
         );
         if (json) {
           _json(result.toJson());
@@ -1137,6 +1144,29 @@ class WayfinderCli {
   /// A bundle named by its path on the command line.
   ProjectBundle _explicitBundle(String path) =>
       ProjectBundle(p.basename(p.normalize(path)), path, _resolvePath(path));
+
+  void Function(IndexProgress)? _indexProgress(
+    ArgResults command,
+    int ordinal,
+    int total,
+  ) {
+    if (!command.flag('progress')) return null;
+    // The native sink can report a broken pipe after writeln has returned.
+    if (ordinal == 1 && _err == stderr.writeln) stderr.done.ignore();
+    var enabled = true;
+    return (event) {
+      if (!enabled) return;
+      final count = event.phase == IndexPhase.embedding
+          ? ' ${event.completed}/${event.total}'
+          : '';
+      try {
+        _err('Progress [$ordinal/$total] ${event.phase.name}$count');
+      } on Object {
+        // A throwing callback would abort indexing while the writer is locked.
+        enabled = false;
+      }
+    };
+  }
 
   void _printIndex(WayfinderIndexResult result) {
     if (result.current) {

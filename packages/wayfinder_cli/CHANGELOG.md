@@ -1,5 +1,6 @@
 # 0.5.0-beta.2 (unreleased)
 
+- Add `wayfinder index --progress` to show foreground progress on stderr.
 - Refuse unmanaged hook replacements before setup writes. Preserve custom
   handlers, respect existing Git hook routing and refresh the correct
   changes after amend. `--force` affects only the MCP server entry.
