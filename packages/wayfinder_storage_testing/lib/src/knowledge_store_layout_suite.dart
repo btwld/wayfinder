@@ -366,6 +366,18 @@ Future<void> main(List<String> arguments) async {
       );
       final result = await knowledge.index(bundle, onProgress: events.add);
       final total = result.embeddedChunks;
+      expect(total, greaterThan(0));
+      expect(result.toJson(), {
+        'bundle': bundle.root,
+        'index': result.index,
+        'embeddedChunks': opened.single.documents,
+        'removedChunks': 0,
+        'writtenChunks': total,
+        'elapsedMs': result.elapsedMs,
+        'current': false,
+        'warnings': <Map<String, Object?>>[],
+        'unindexedFiles': <String>[],
+      });
       expect(beforeEncoder, [
         IndexPhase.scanning,
         IndexPhase.loading,
@@ -389,6 +401,114 @@ Future<void> main(List<String> arguments) async {
         isTrue,
       );
       expect(events.map((e) => e.phase), [IndexPhase.scanning]);
+    });
+
+    test('embedding counts advance across batches and reset on force', () async {
+      // Enough inputs for one full batch and a partial one.
+      for (var i = 0; i < 33; i++) {
+        await File(p.join(bundle.root, 'note-$i.md')).writeAsString(
+          '---\ntitle: Note $i\ntype: reference\n---\n# Note $i\n\nDetails.\n',
+        );
+      }
+      final opened = <TestEmbedder>[];
+      final knowledge = store(TestEncoderProvider(opened));
+      for (final force in [false, true]) {
+        final events = <IndexProgress>[];
+        final result = await knowledge.index(
+          bundle,
+          force: force,
+          onProgress: (event) {
+            if (event.phase == IndexPhase.embedding) {
+              expect(event.completed, opened.last.documents);
+            }
+            events.add(event);
+          },
+        );
+        final total = result.embeddedChunks;
+        expect(total, greaterThanOrEqualTo(33));
+        expect(total, opened.first.documents);
+        expect(result.current, isFalse);
+        final counts = events.where((e) => e.phase == IndexPhase.embedding);
+        expect(counts.length, greaterThan(2));
+        expect(events.map((e) => e.phase), [
+          IndexPhase.scanning,
+          IndexPhase.loading,
+          ...List.filled(counts.length, IndexPhase.embedding),
+          IndexPhase.publishing,
+        ]);
+        expect(counts.first.completed, 0);
+        expect(counts.last.completed, total);
+        var previous = -1;
+        for (final event in counts) {
+          expect(event.total, total);
+          expect(event.completed, greaterThan(previous));
+          previous = event.completed;
+        }
+      }
+    });
+
+    test('an empty bundle publishes after one zero-total count', () async {
+      final empty = bundleAt(
+        (await Directory(p.join(temp.path, 'empty')).create()).path,
+      );
+      final events = <IndexProgress>[];
+      final result = await store().index(empty, onProgress: events.add);
+      expect(events.map((e) => e.phase), [
+        IndexPhase.scanning,
+        IndexPhase.loading,
+        IndexPhase.embedding,
+        IndexPhase.publishing,
+      ]);
+      expect((events[2].completed, events[2].total), (0, 0));
+      expect(result.current, isFalse);
+      expect(result.embeddedChunks, 0);
+      expect(result.writtenChunks, 0);
+      expect(await store().verify(empty), isA<KnowledgeIndexCurrent>());
+    });
+
+    test(
+      'a throwing progress callback fails the call and frees the writer',
+      () async {
+        final knowledge = store();
+        final error = StateError('Progress failed');
+        await expectLater(
+          knowledge.index(
+            bundle,
+            onProgress: (event) {
+              if (event.phase == IndexPhase.publishing) throw error;
+            },
+          ),
+          throwsA(same(error)),
+        );
+        expect(await knowledge.status(bundle), isA<KnowledgeIndexMissing>());
+        expect((await knowledge.index(bundle)).current, isFalse);
+      },
+    );
+
+    test('a changed bundle can fail after the last embedding count', () async {
+      final events = <IndexProgress>[];
+      await expectLater(
+        store().index(
+          bundle,
+          onProgress: (event) {
+            events.add(event);
+            if (event.phase == IndexPhase.embedding &&
+                event.completed == event.total) {
+              File(p.join(bundle.root, 'weather.md')).deleteSync();
+            }
+          },
+        ),
+        throwsA(
+          isA<WayfinderException>().having(
+            (e) => e.code,
+            'code',
+            'bundle-changed',
+          ),
+        ),
+      );
+      expect(events.last.phase, IndexPhase.embedding);
+      expect(events.last.completed, greaterThan(0));
+      expect(await store().status(bundle), isA<KnowledgeIndexMissing>());
     });
 
     test('cancelling an unchanged scan preserves the publication', () async {

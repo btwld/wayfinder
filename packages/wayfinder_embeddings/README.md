@@ -118,13 +118,25 @@ try {
   an encoder. `status` compares the saved index with the bundle without
   an encoder: `KnowledgeIndexMissing`, `KnowledgeIndexCurrent` (with its
   input warnings), `KnowledgeIndexStale` (the changed paths) or
-  `KnowledgeIndexIncompatible` (why). `index` returns at once for a current
-  index, reports `IndexProgress` (`scanning`, `loading` from before the
-  encoder opens, `embedding` with counts, `publishing`) and checks its
-  `WayfinderCancellation` after scanning and between batches. Cancellation
-  before publication leaves the current generation in place. Staging and
-  cleanup may still write files. Once the pointer changes, cleanup failures
-  are retried by a later writer and cancellation cannot undo the commit. `search` ranks a project's
+  `KnowledgeIndexIncompatible` (why).
+- **Index progress.** Keep `onProgress` short and synchronous. It runs under
+  the writer lock and throwing from it can fail indexing. A busy writer can
+  cause `index-busy` before any callback. A current index in the preferred
+  format reports only `scanning` and returns `current: true`. Migration reports
+  `scanning` then `publishing` and returns `current: false` without opening
+  an encoder. Other builds scan, report `loading` before opening the encoder,
+  then `embedding` before the first batch and after each batch, followed by
+  `publishing`. Counts cover only inputs that need embedding. Reusing every
+  vector gives one `0/0` count. With `force: true`, every passage is embedded.
+- **Index completion.** Await the `Future` from `index` for the result or
+  error. Even the final embedding count and `publishing` can precede failure.
+  The store checks cancellation between steps and batches and after verifying
+  the staged generation. Cancellation observed there throws
+  `WayfinderException` with code `cancelled` and keeps the previous pointer.
+  A request to cancel after the final check may arrive too late.
+  A later writer retries failed generation cleanup. An encoder disposal error
+  can still fail the call after the new generation becomes readable.
+- **Search and maintenance.** `search` ranks a project's
   bundles together under one limit; `searchBundle` searches one bundle with
   its own context policy. Both take a `StaleIndexPolicy`: `refuse`, the
   default, refuses a stale index; `serveWhileRefreshing` serves the last

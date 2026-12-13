@@ -52,7 +52,12 @@ void main() {
           fail('Migration opened an encoder.');
         },
       );
-      final migrated = await migrator.index(bundle);
+      final events = <IndexProgress>[];
+      final migrated = await migrator.index(bundle, onProgress: events.add);
+      expect(events.map((e) => e.phase), [
+        IndexPhase.scanning,
+        IndexPhase.publishing,
+      ]);
       expect(migrated.current, isFalse);
       expect(migrated.embeddedChunks, 0);
       expect(migrated.writtenChunks, 3);

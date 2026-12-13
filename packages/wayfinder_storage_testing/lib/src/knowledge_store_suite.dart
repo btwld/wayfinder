@@ -246,8 +246,14 @@ void runLifecycleSuite(GenerationFormatHarness harness) {
           throwsArgumentError,
         );
         final cancelled = WayfinderCancellationController()..cancel();
+        final events = <IndexProgress>[];
         await expectLater(
-          shared.index(bundle, force: true, cancel: cancelled),
+          shared.index(
+            bundle,
+            force: true,
+            cancel: cancelled,
+            onProgress: events.add,
+          ),
           throwsA(
             isA<WayfinderException>().having(
               (e) => e.code,
@@ -259,17 +265,21 @@ void runLifecycleSuite(GenerationFormatHarness harness) {
         final writer = await WayfinderFileLock.tryExclusive(
           writerLock(indexed.index),
         );
-        await expectLater(
-          shared.index(bundle, force: true),
-          throwsA(
-            isA<WayfinderException>().having(
-              (e) => e.code,
-              'code',
-              'index-busy',
+        try {
+          await expectLater(
+            shared.index(bundle, force: true, onProgress: events.add),
+            throwsA(
+              isA<WayfinderException>().having(
+                (e) => e.code,
+                'code',
+                'index-busy',
+              ),
             ),
-          ),
-        );
-        await writer!.release();
+          );
+        } finally {
+          await writer!.release();
+        }
+        expect(events, isEmpty);
         encoder.beforeQuery = (_) async {
           entered.complete();
           await release.future;
@@ -637,7 +647,19 @@ void runLifecycleSuite(GenerationFormatHarness harness) {
             ['recovery.md'],
           ),
         );
-        expect((await knowledge.index(bundle)).current, isFalse);
+        final events = <IndexProgress>[];
+        final refresh = await knowledge.index(bundle, onProgress: events.add);
+        final changed = encoders.last.documents;
+        expect(refresh.current, isFalse);
+        expect(refresh.embeddedChunks, changed);
+        expect(changed, inExclusiveRange(0, first.embeddedChunks));
+        expect(events.map((e) => (e.phase, e.completed, e.total)), [
+          (IndexPhase.scanning, 0, 0),
+          (IndexPhase.loading, 0, 0),
+          (IndexPhase.embedding, 0, changed),
+          (IndexPhase.embedding, changed, changed),
+          (IndexPhase.publishing, 0, 0),
+        ]);
         expect(await knowledge.status(bundle), isA<KnowledgeIndexCurrent>());
 
         model = 'fixture-v2';
@@ -878,7 +900,16 @@ void runLifecycleSuite(GenerationFormatHarness harness) {
     test('deletions remove passages and vectors from later results', () async {
       await knowledge.index(bundle);
       await file('weather.md').delete();
-      final update = await knowledge.index(bundle);
+      final events = <IndexProgress>[];
+      final update = await knowledge.index(bundle, onProgress: events.add);
+      expect(events.map((e) => e.phase), [
+        IndexPhase.scanning,
+        IndexPhase.loading,
+        IndexPhase.embedding,
+        IndexPhase.publishing,
+      ]);
+      expect((events[2].completed, events[2].total), (0, 0));
+      expect(update.current, isFalse);
       expect(update.removedChunks, 1);
       expect(update.embeddedChunks, 0);
       final results = await knowledge.searchBundle(bundle, 'weather');
@@ -1412,6 +1443,99 @@ void runLifecycleSuite(GenerationFormatHarness harness) {
       }
     });
 
+    for (final failWrite in [true, false]) {
+      final fault = failWrite
+          ? 'staged write failure'
+          : 'cancellation during staged verification';
+      test(
+        '$fault keeps the pointer and removes the staged generation',
+        () async {
+          final first = await knowledge.index(bundle);
+          final namespace = Directory(first.index);
+          final before = await treeBytes(namespace);
+          final cancel = WayfinderCancellationController();
+          final format = _StagingFormat(
+            harness.format,
+            failWrite ? null : cancel,
+          );
+          final writer = WayfinderKnowledgeStore(
+            formats: [format],
+            dataDirectory: data,
+            encoder: newProvider(),
+          );
+          addTearDown(writer.dispose);
+          final events = <IndexProgress>[];
+          await expectLater(
+            writer.index(
+              bundle,
+              force: true,
+              cancel: cancel,
+              onProgress: events.add,
+            ),
+            throwsA(
+              isA<WayfinderException>().having(
+                (e) => e.code,
+                'code',
+                failWrite ? 'index-incompatible' : 'cancelled',
+              ),
+            ),
+          );
+          expect(events.last.phase, IndexPhase.publishing);
+          expect(await treeBytes(namespace), before);
+          expect((await knowledge.index(bundle)).current, isTrue);
+        },
+      );
+    }
+
+    for (final failDispose in [false, true]) {
+      final outcome = failDispose ? 'failure' : 'late cancellation';
+      test(
+        'encoder disposal $outcome leaves the new generation readable',
+        () async {
+          final first = await knowledge.index(bundle);
+          final old = currentGeneration(first.index);
+          final cancel = WayfinderCancellationController();
+          final error = StateError('Disposal failed');
+          late String published;
+          final writer = store(
+            encoder: TestEncoderProvider(
+              encoders,
+              onOpen: (encoder) {
+                encoder.beforeDispose = () async {
+                  published = currentGeneration(first.index).path;
+                  expect(published, isNot(old.path));
+                  if (failDispose) throw error;
+                  cancel.cancel();
+                };
+              },
+            ),
+          );
+          final events = <IndexProgress>[];
+          final run = writer.index(
+            bundle,
+            force: true,
+            cancel: cancel,
+            onProgress: events.add,
+          );
+          if (failDispose) {
+            await expectLater(run, throwsA(same(error)));
+            final encoder = encoders.last..beforeDispose = null;
+            await encoder.dispose();
+          } else {
+            expect((await run).current, isFalse);
+            expect(cancel.isCancelled, isTrue);
+          }
+          expect(events.last.phase, IndexPhase.publishing);
+          expect(currentGeneration(first.index).path, published);
+          expect(await knowledge.verify(bundle), isA<KnowledgeIndexCurrent>());
+          expect(
+            (await knowledge.searchBundle(bundle, 'password')).matches,
+            isNotEmpty,
+          );
+        },
+      );
+    }
+
     test(
       'cleanup failure after publication leaves a successful index',
       () async {
@@ -1785,6 +1909,34 @@ void runLifecycleSuite(GenerationFormatHarness harness) {
       },
     );
   });
+}
+
+/// Fails after writing real files or cancels as verification opens them.
+/// A forced index skips the previous generation, so only staging calls open.
+final class _StagingFormat implements GenerationFormat {
+  _StagingFormat(this.delegate, this.cancel);
+
+  final GenerationFormat delegate;
+  final WayfinderCancellationController? cancel;
+
+  @override
+  String get name => delegate.name;
+  @override
+  String get marker => delegate.marker;
+
+  @override
+  Future<void> write(Directory staged, GenerationData data) async {
+    await delegate.write(staged, data);
+    if (cancel == null) {
+      throw const GenerationOpenException('Staged write failed');
+    }
+  }
+
+  @override
+  Future<GenerationReader> open(Directory generation) {
+    cancel!.cancel();
+    return delegate.open(generation);
+  }
 }
 
 /// Declares an identity its encoders do not report.
