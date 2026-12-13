@@ -20,9 +20,17 @@ void main() {
   late Directory data;
   late WayfinderProfileResolver resolver;
 
+  late Map<String, List<int>> sourceFiles;
+  setUpAll(() async {
+    sourceFiles = await bitwildSourceFiles();
+  });
+
   setUp(() async {
     temp = await Directory.systemTemp.createTemp('wayfinder-mirror-prune-');
-    (:source, :project, :data) = await bitwildProject(temp);
+    (:source, :project, :data) = await bitwildProject(
+      temp,
+      sourceFiles: sourceFiles,
+    );
     resolver = WayfinderProfileResolver(dataDirectory: data);
   });
 
@@ -127,6 +135,12 @@ void main() {
           jsonDecode(await metadata(mirror()).readAsString()) as Map;
       expect(updated['last_used'], isNot(record['last_used']));
       expect(updated['deleting'], 'unused');
+      final preview = await resolver.pruneMirrors(dryRun: true);
+      expect(preview.candidates.single.pendingDeletion, isTrue);
+      expect(
+        preview.candidates.single.lastUsed?.toIso8601String(),
+        updated['last_used'],
+      );
       expect(
         (await resolver.pruneMirrors()).removed.single.path,
         mirror().path,
@@ -282,6 +296,9 @@ void main() {
       expect(preview.errors, isEmpty);
       expect(preview.removed, isEmpty);
       expect(preview.candidates.single.reason, reason);
+      expect(preview.candidates.single.locked, isTrue);
+      expect(preview.candidates.single.pendingDeletion, isFalse);
+      expect(preview.candidates.single.estimatedLogicalBytes, greaterThan(0));
       final plan = await reinstall();
       expect(plan.fetches, isEmpty);
       await resolver.apply(plan);
@@ -348,6 +365,48 @@ void main() {
       isEmpty,
     );
     expect((await resolver.pruneMirrors()).removed, hasLength(1));
+  });
+
+  test('preview checks localhost file URIs as local paths on POSIX', () async {
+    final path = p.join(temp.path, 'local source');
+    final location = Uri.file(path).replace(host: 'localhost').toString();
+    final root = await legacy(location);
+    final missing = await resolver.pruneMirrors(dryRun: true);
+    expect(missing.errors, isEmpty);
+    expect(missing.candidates.single.path, root.path);
+    expect(
+      missing.candidates.single.reason,
+      ProfileMirrorPruneReason.missingSource,
+    );
+
+    // Recognizing localhost for preview must not expand deletion eligibility.
+    final collection = await resolver.pruneMirrors();
+    expect(collection.removed, isEmpty);
+    expect(collection.candidates, isEmpty);
+    expect(collection.errors.single.path, root.path);
+    expect(await root.exists(), isTrue);
+    expect(await metadata(root).exists(), isFalse);
+
+    await Directory(path).create();
+    final restored = await resolver.pruneMirrors(dryRun: true);
+    expect(restored.errors, isEmpty);
+    expect(restored.candidates, isEmpty);
+  }, skip: Platform.isWindows);
+
+  test('an unsupported file URI does not abort or mutate a preview', () async {
+    final broken = await legacy('file:///project?private');
+    final healthy = await legacy(p.join(temp.path, 'gone'));
+    final before = await fileSnapshot(data.path);
+    final times = await _modifiedTimes(data);
+
+    final result = await resolver.pruneMirrors(dryRun: true);
+
+    expect(result.errors.single.path, broken.path);
+    expect(result.errors.single.message, isNot(contains('private')));
+    expect(result.candidates.single.path, healthy.path);
+    expect(result.removed, isEmpty);
+    expect(await fileSnapshot(data.path), before);
+    expect(await _modifiedTimes(data), times);
   });
 
   test('legacy remote mirrors receive an observation grace period', () async {
@@ -515,6 +574,8 @@ void main() {
       final times = await _modifiedTimes(data);
       final result = await resolver.pruneMirrors(dryRun: true);
       expect(result.candidates.single.path, root.path);
+      expect(result.candidates.single.locked, isFalse);
+      expect(result.candidates.single.observedAt, isNull);
       expect(result.removed, isEmpty);
       expect(await fileSnapshot(data.path), before);
       expect(await _modifiedTimes(data), times);
@@ -531,6 +592,15 @@ void main() {
     await File(p.join(target.path, 'keep')).writeAsString('keep');
     await Link(p.join(data.path, 'profiles', 'a' * 64)).create(target.path);
     await Link(p.join(mirror().path, 'linked')).create(target.path);
+    final preview = await resolver.pruneMirrors(dryRun: true);
+    final regular = mirror()
+        .list(recursive: true, followLinks: false)
+        .where((e) => e is File);
+    final bytes = await regular.fold<int>(
+      0,
+      (sum, file) => sum + (file as File).lengthSync(),
+    );
+    expect(preview.candidates.single.estimatedLogicalBytes, bytes);
     final result = await resolver.pruneMirrors();
     expect(result.removed, hasLength(1));
     expect(await fileSnapshot(packages.path), snapshots);
@@ -654,6 +724,11 @@ void main() {
     final before = await fileSnapshot(data.path);
     final preview = await resolver.pruneMirrors(dryRun: true);
     expect(preview.candidates.single.path, owned.path);
+    expect(preview.candidates.single.createdAt, old);
+    expect(
+      preview.candidates.single.estimatedLogicalBytes,
+      'partial clone'.length,
+    );
     expect(await fileSnapshot(data.path), before);
     final result = await resolver.pruneMirrors();
     expect(result.removed.single.path, owned.path);

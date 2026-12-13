@@ -190,7 +190,13 @@ class WayfinderCli {
         command != null &&
         !command.startsWith('-') &&
         !(command == 'validate' && _requestedOutput(arguments) != null) &&
-        !{'mcp', 'query', 'update', 'session-context'}.contains(command)) {
+        !{
+          'mcp',
+          'query',
+          'prune',
+          'update',
+          'session-context',
+        }.contains(command)) {
       await _notifyNewerRelease();
     }
     return code;
@@ -342,6 +348,17 @@ class WayfinderCli {
           help: 'Include edges with these resolution states.',
         ),
     );
+    parser.addCommand(
+      'prune',
+      ArgParser()
+        ..addFlag('help', abbr: 'h', negatable: false)
+        ..addFlag(
+          'dry-run',
+          negatable: false,
+          help: 'Required. Inspect only Profile mirrors and clone staging.',
+        )
+        ..addOption('output', allowed: ['text', 'json'], defaultsTo: 'text'),
+    );
     for (final name in ['get', 'upgrade']) {
       parser.addCommand(
         name,
@@ -437,6 +454,7 @@ class WayfinderCli {
           '  graph <bundle>             Project the ordinary OKF relationship graph\n'
           '  get [<project>]            Resolve Profile sources and install their skills\n'
           '  upgrade [<project>]       Advance mutable Profile refs\n'
+          '  prune --dry-run            Review Profile mirror candidates without deleting anything\n'
           '  mcp [<bundle>]             Serve project or single-bundle tools over MCP stdio\n'
           '  skills <install|status|remove>\n'
           '                             Manage the agent skills for this runtime\n'
@@ -450,12 +468,30 @@ class WayfinderCli {
       if (command == null || options.rest.isNotEmpty) {
         throw const WayfinderException(
           'usage',
-          'Choose validate, index, status, search, query, graph, get, upgrade, mcp, skills, setup or '
+          'Choose validate, index, status, search, query, graph, get, upgrade, prune, mcp, skills, setup or '
               'update. Run wayfinder --help.',
         );
       }
       final name = command.name!;
       indexing = name == 'index';
+      if (name == 'prune') {
+        if (command.flag('help')) {
+          _out(
+            'Usage: wayfinder prune --dry-run [options]\n\n'
+            '${parser.commands[name]!.usage}',
+          );
+          return 0;
+        }
+        final json = command.option('output') == 'json';
+        structuredOutput = json ? 'json' : null;
+        if (!command.flag('dry-run') || command.rest.isNotEmpty) {
+          throw const WayfinderException(
+            'usage',
+            'Use wayfinder prune --dry-run without a path. Only a Profile mirror preview is available.',
+          );
+        }
+        return await _previewMirrors(json: json);
+      }
       if (name == 'validate' || name == 'query') {
         final output = command.option('output');
         structuredOutput = output == 'text' ? null : output;
@@ -823,6 +859,103 @@ class WayfinderCli {
         _json(internalErrorSarif(message, toolVersion: wayfinderVersion));
     }
     return 2;
+  }
+
+  Future<int> _previewMirrors({required bool json}) async {
+    const threshold = Duration(days: 30);
+    final result = await _profileResolver().pruneMirrors(
+      unusedFor: threshold,
+      dryRun: true,
+    );
+    // Metadata and Git errors can contain private origins. Only display
+    // validated cache entry names, never raw exceptions or source locations.
+    String kind(ProfileMirrorPruneEntry entry) =>
+        entry.reason == ProfileMirrorPruneReason.abandonedTemporary
+        ? 'cloneStaging'
+        : 'mirror';
+    final busy = result.busy.map(p.basename).toList();
+    final errors = [for (final error in result.errors) p.basename(error.path)];
+    if (json) {
+      _json({
+        'dryRun': true,
+        'scope': 'profileMirrors',
+        'unusedDays': threshold.inDays,
+        'candidates': [
+          for (final entry in result.candidates)
+            {
+              'key': p.basename(entry.path),
+              'kind': kind(entry),
+              'reason': entry.reason.name,
+              'evidence': {
+                'inspection': entry.locked ? 'locked' : 'provisional',
+                'pendingDeletion': entry.pendingDeletion,
+                if (!entry.pendingDeletion &&
+                    entry.reason == ProfileMirrorPruneReason.missingSource)
+                  'missingChild': true,
+                'firstObservation': entry.firstObservation,
+                'lastUsed': entry.lastUsed?.toIso8601String(),
+                'observedAt': entry.observedAt?.toIso8601String(),
+                'createdAt': entry.createdAt?.toIso8601String(),
+              },
+              'estimatedLogicalBytes': entry.estimatedLogicalBytes,
+              'retainedCopy': 'unknown',
+            },
+        ],
+        'busy': busy,
+        'errors': errors,
+        'removed': [],
+        'packageSnapshots': 'preserved',
+        'installedSkills': 'preserved',
+        'skillReinstall': 'mayRequireFetchOrFail',
+      });
+    } else {
+      _out(
+        'Profile mirrors and clone staging only. Age threshold is ${threshold.inDays} days.',
+      );
+      for (final entry in result.candidates) {
+        final bytes = entry.estimatedLogicalBytes;
+        _out(
+          '${p.basename(entry.path)}  ${kind(entry)}  ${entry.reason.name}  '
+          '${entry.locked ? 'locked' : 'provisional'}  '
+          '${bytes == null ? 'size unknown' : '$bytes logical bytes'}',
+        );
+        if (entry.pendingDeletion) {
+          _out('  Pending retry from a previous deletion attempt.');
+        } else if (entry.reason == ProfileMirrorPruneReason.missingSource) {
+          _out('  Local source absent from a readable parent directory.');
+        }
+        if (entry.firstObservation) {
+          _out('  First observation. No usage record written.');
+        }
+        if (entry.lastUsed case final used?) {
+          _out('  Last used ${used.toIso8601String()}');
+        }
+        if (entry.observedAt case final observed?) {
+          _out('  First observed ${observed.toIso8601String()}');
+        }
+        if (entry.createdAt case final created?) {
+          _out('  Staging created ${created.toIso8601String()}');
+        }
+      }
+      for (final key in busy) {
+        _out('$key  busy, skipped');
+      }
+      for (final key in errors) {
+        _out('$key  inspection failed');
+      }
+      final count = result.candidates.length;
+      _out(
+        '$count ${count == 1 ? 'candidate' : 'candidates'}. Nothing removed.',
+      );
+      if (result.candidates.isNotEmpty) {
+        _out(
+          'Retained Git copies are unknown. Package snapshots and installed '
+          'skills survive eviction. Reinstalling a skill may require a fetch '
+          'and can fail if the locked commit is gone.',
+        );
+      }
+    }
+    return errors.isEmpty ? 0 : 2;
   }
 
   Future<int> _query(ArgResults command) async {

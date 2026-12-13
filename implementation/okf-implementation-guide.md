@@ -508,9 +508,13 @@ can supply committed package and skill objects without a mirror; see
 Hosts may explicitly collect managed mirrors with the resolver's
 `pruneMirrors` API, using recorded usage or a demonstrably missing local
 source whose immediate parent can be listed, under each mirror's lock.
-Collection preserves package snapshots used by read-only selection;
-reinstalling skills from an evicted mirror may require fetching again. A dry
-run only reports eligible entries.
+Collection preserves package snapshots used by read-only selection. A
+mirror may hold the only copy of a locked skill, even when visible Git refs
+agree. Reinstallation can fail even after fetching. The CLI offers only
+`prune --dry-run` for these entries. It reports candidates, lock and retry
+state, recorded times and estimated file lengths without writing or fetching.
+It cannot establish recoverability. A later explicit library call evaluates
+all entries again and can include newly eligible ones.
 If a current lock's selected commit is absent, a read-only command does not
 substitute the current branch tip: run `get` to recover the exact commit or
 `upgrade` to select a new revision deliberately. Failed resolution leaves the
@@ -948,6 +952,13 @@ the reviewed skill targets because another writer can change a directory
 between planning and installation. Replan after a refusal. These corrections
 require no schema, golden, lock, Profile format or OKF migration. The
 resolver still reads format 3 only.
+
+**Read-only Profile mirror preview, 2026-12-12.**
+§4.4 documents inspection for #181. Eviction of an offline pin can break
+skill reinstallation while cached package selection continues to work.
+The CLI requires a dry run and leaves indexes alone. The Dart collector
+retains its explicit behavior. No package, schema, lock or OKF migration
+is needed.
 
 **Bounded browsing document capture, 2026-11-10.**
 Affected surface: public core/native reader APIs and capture documentation; no

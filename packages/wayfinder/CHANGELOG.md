@@ -50,11 +50,13 @@
   preserving per-test refs/files/locks/cache isolation. Select the full native
   lock-race stress separately on both CI SDKs without changing its repetitions.
 
-- Add library-only `WayfinderProfileResolver.pruneMirrors` with dry-run results
+- Add `WayfinderProfileResolver.pruneMirrors` with dry-run results
   for missing local sources, unused mirrors and owned abandoned clone staging.
-  Explicit collection preserves package snapshots but can remove the last
-  copy of a locked skill. Legacy mirrors with linked Git configuration or a
-  redirected common directory are preserved and reported as inspection errors.
+  Dry runs include lock and retry state, recorded times and a bounded size
+  estimate. Explicit collection preserves package snapshots but can remove
+  the last copy of a locked skill.
+  Legacy mirrors with linked Git configuration or a redirected common
+  directory are preserved and reported as inspection errors.
   Usage and staging bookkeeping is best-effort.
 - Read committed Profile packages and skills from the project's own repository
   without cloning a mirror or changing the source; see

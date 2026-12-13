@@ -9,6 +9,8 @@
 
 * **Update**: [Judge the bundle against its own checkout](ways-of-working/judge-the-bundle-against-its-own-checkout.md) Give the command that regenerates knowledge indexes before a pull request.
 
+* **Update**: [Read Profile sources from the project's repository or a managed mirror](profiles/manage-profile-source-mirrors.md) Explain why the CLI only previews candidates and why a package snapshot cannot guarantee offline skill recovery.
+
 * **Update**: [Keep published documents at their paths](ways-of-working/keep-published-documents-at-their-paths.md) Keep GitHub's contributor link pointing to the current guide.
 
 * **Update**: [Keep one living concept per subject](ways-of-working/keep-one-living-concept-per-subject.md) Match source IDs at the end of the line so an example cannot match itself or a longer ID.

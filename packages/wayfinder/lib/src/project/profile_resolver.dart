@@ -1580,7 +1580,13 @@ final class WayfinderProfileResolver {
   /// entries are skipped. [dryRun] reports candidates without creating locks,
   /// writing metadata or deleting files. Package snapshots, symlink entries
   /// and unrecognized clone staging directories are always preserved.
-  /// Eviction can require fetching again to reinstall Profile skills.
+  /// Dry runs include a bounded estimate of logical file bytes. Eligibility
+  /// does not establish that another copy holds the locked Git objects.
+  /// Eviction can make Profile skill reinstallation impossible even online.
+  /// On POSIX, only dry runs interpret `file://localhost` as a local path
+  /// for missing-source checks. Collection reports an inspection error for
+  /// that check. Age and interrupted deletion rules are unchanged.
+  /// A later call without [dryRun] considers all then-eligible entries.
   Future<ProfileMirrorPruneResult> pruneMirrors({
     Duration unusedFor = const Duration(days: 30),
     bool dryRun = false,

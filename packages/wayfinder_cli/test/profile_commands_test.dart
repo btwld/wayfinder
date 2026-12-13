@@ -10,7 +10,7 @@ import 'package:wayfinder_cli/src/cli.dart';
 const _claude = '.claude/skills/acme-notes';
 const _agents = '.agents/skills/acme-notes';
 
-/// The `get` and `upgrade` commands over the core resolver, which
+/// The `get`, `upgrade` and `prune` commands over the core resolver, which
 /// `package:wayfinder`'s own tests cover in depth.
 void main() {
   late Directory temp;
@@ -61,6 +61,152 @@ void main() {
   });
 
   tearDown(() => temp.delete(recursive: true));
+
+  test(
+    'prune previews the same evidence in text and JSON without writes',
+    () async {
+      const location = 'https://private.example.invalid/profile.git';
+      final key = sha256.convert(utf8.encode(location)).toString();
+      final mirror = await Directory(
+        p.join(data.path, 'profiles', key),
+      ).create(recursive: true);
+      await File(p.join(mirror.path, 'HEAD')).writeAsString('five\n');
+      const used = '2020-01-02T03:04:05.000Z';
+      await File('${mirror.path}.metadata.json').writeAsString(
+        jsonEncode({'version': 1, 'location': location, 'last_used': used}),
+      );
+      await File('${mirror.path}.lock').create();
+      Future<Map<String, Object>> snapshot() async => {
+        for (final entry in [
+          data,
+          ...await data.list(recursive: true).toList(),
+        ])
+          entry.path: [
+            (await entry.stat()).modified,
+            (await entry.stat()).mode,
+            if (entry is File) await entry.readAsBytes(),
+          ],
+      };
+      final before = await snapshot();
+      expect(await cli.run(['prune', '--dry-run']), 0);
+      expect(output, [
+        'Profile mirrors and clone staging only. Age threshold is 30 days.',
+        '$key  mirror  unused  locked  5 logical bytes',
+        '  Last used $used',
+        '1 candidate. Nothing removed.',
+        'Retained Git copies are unknown. Package snapshots and installed '
+            'skills survive eviction. Reinstalling a skill may require a fetch '
+            'and can fail if the locked commit is gone.',
+      ]);
+      expect(await snapshot(), before);
+      output.clear();
+      expect(await cli.run(['prune', '--dry-run', '--output', 'json']), 0);
+      expect(jsonDecode(output.single), {
+        'dryRun': true,
+        'scope': 'profileMirrors',
+        'unusedDays': 30,
+        'candidates': [
+          {
+            'key': key,
+            'kind': 'mirror',
+            'reason': 'unused',
+            'evidence': {
+              'inspection': 'locked',
+              'pendingDeletion': false,
+              'firstObservation': false,
+              'lastUsed': used,
+              'observedAt': null,
+              'createdAt': null,
+            },
+            'estimatedLogicalBytes': 5,
+            'retainedCopy': 'unknown',
+          },
+        ],
+        'busy': [],
+        'errors': [],
+        'removed': [],
+        'packageSnapshots': 'preserved',
+        'installedSkills': 'preserved',
+        'skillReinstall': 'mayRequireFetchOrFail',
+      });
+      expect(errors, isEmpty);
+      expect(await snapshot(), before);
+      expect(await cli.run(['prune']), 2);
+      expect(await snapshot(), before);
+    },
+  );
+
+  test('prune distinguishes clone staging from a complete mirror', () async {
+    final created = DateTime.utc(2020);
+    final key = 'a' * 64;
+    final name = '$key.tmp-321-${created.microsecondsSinceEpoch}';
+    final staging = await Directory(
+      p.join(data.path, 'profiles', name),
+    ).create(recursive: true);
+    await File('${staging.path}.metadata.json').writeAsString(
+      jsonEncode({
+        'version': 1,
+        'mirror': key,
+        'created_at': created.toIso8601String(),
+      }),
+    );
+    expect(await cli.run(['prune', '--dry-run', '--output=json']), 0);
+    final report = jsonDecode(output.single) as Map;
+    final row = (report['candidates'] as List).single as Map;
+    expect(row['key'], name);
+    expect(row['kind'], 'cloneStaging');
+    expect(row['reason'], 'abandonedTemporary');
+    expect(row['evidence']['createdAt'], created.toIso8601String());
+    expect(await staging.exists(), isTrue);
+    expect(
+      await File(p.join(data.path, 'profiles', '$key.lock')).exists(),
+      isFalse,
+    );
+  });
+
+  test(
+    'prune skips busy entries and keeps inspection errors private',
+    () async {
+      expect(await cli.run(['get', project.path]), 0);
+      await source.delete(recursive: true);
+      final key = sha256.convert(utf8.encode(source.path)).toString();
+      final root = p.join(data.path, 'profiles');
+      final broken = 'b' * 64;
+      await Directory(p.join(root, broken)).create();
+      await File(
+        p.join(root, '$broken.metadata.json'),
+      ).writeAsString('private origin');
+      Future<Map> report() async {
+        output.clear();
+        expect(await cli.run(['prune', '--dry-run', '--output=json']), 2);
+        expect(errors, isEmpty);
+        expect(output.single, isNot(contains('private origin')));
+        expect(output.single, isNot(contains(source.path)));
+        final result = jsonDecode(output.single) as Map;
+        expect(result['errors'], [broken]);
+        expect(result['removed'], isEmpty);
+        return result;
+      }
+
+      final held = await WayfinderFileLock.exclusive(
+        File(p.join(root, '$key.lock')),
+      );
+      try {
+        final busy = await report();
+        expect(busy['busy'], [key]);
+        expect(busy['candidates'], isEmpty);
+      } finally {
+        await held.release();
+      }
+      final ready = await report();
+      expect(ready['busy'], isEmpty);
+      final candidate = (ready['candidates'] as List).single as Map;
+      expect(candidate['key'], key);
+      expect(candidate['reason'], 'missingSource');
+      expect(candidate['evidence']['missingChild'], isTrue);
+      expect(await Directory(p.join(root, key)).exists(), isTrue);
+    },
+  );
 
   test('get lists the installed skills', () async {
     expect(await cli.run(['get', project.path]), 0);
