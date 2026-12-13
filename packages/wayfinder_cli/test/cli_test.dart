@@ -444,6 +444,107 @@ void main() {
     expect(output.join('\n'), contains('sarif'));
   });
 
+  for (final format in ['json', 'sarif']) {
+    test(
+      'validate emits one $format usage diagnostic for arity and parser errors',
+      () async {
+        for (final args in [
+          ['--output=$format'],
+          ['one', 'two', '--output', format],
+          ['--mode=bad', '--output=$format'],
+          ['--output', format, '--config'],
+        ]) {
+          errors.clear();
+          output.clear();
+          expect(await cli.run(['validate', ...args]), 2, reason: '$args');
+          expect(
+            errors.single,
+            allOf(startsWith('wayfinder: '), isNot(contains('Search uses'))),
+          );
+          final report = jsonDecode(output.single) as Map;
+          if (format == 'json') {
+            expect(report['gate'], {'state': 'INCOMPLETE'});
+            final diagnostic = (report['diagnostics'] as List).single as Map;
+            expect(diagnostic['id'], 'wayfinder/internal-error');
+            expect(errors.single, 'wayfinder: ${diagnostic['message']}');
+          } else {
+            final run = (report['runs'] as List).single as Map;
+            expect(run['results'], isEmpty);
+            final invocation = (run['invocations'] as List).single as Map;
+            expect(invocation['executionSuccessful'], isFalse);
+            final notification =
+                (invocation['toolExecutionNotifications'] as List).single
+                    as Map;
+            expect(
+              notification['descriptor']['id'],
+              'wayfinder/internal-error',
+            );
+            expect(
+              errors.single,
+              'wayfinder: ${notification['message']['text']}',
+            );
+          }
+        }
+        expect(retrievalOpens, 0);
+      },
+    );
+  }
+
+  test(
+    'parser ignores ambiguous, positional and consumed output flags',
+    () async {
+      for (final args in [
+        ['--bad', '--', '--output=json'],
+        ['--bad', '--output=sarif', '--output=json'],
+        ['--bad', '--config', '--output=json'],
+        ['--bad', '--output=yaml'],
+      ]) {
+        errors.clear();
+        expect(await cli.run(['validate', ...args]), 2);
+        expect(output, isEmpty);
+        expect(errors, hasLength(1));
+      }
+    },
+  );
+
+  test(
+    'search converts all seven metadata flags without query restrictions',
+    () async {
+      final store = _SearchKnowledge();
+      final command = WayfinderCli(
+        out: output.add,
+        err: errors.add,
+        knowledge: () => store,
+      );
+      expect(
+        await command.run([
+          'search',
+          '.',
+          'query',
+          '--type=Guide,Report',
+          '--type=Guide',
+          '--tag=red,green',
+          '--require-tag=green',
+          '--require-tag=blue',
+          '--status=stable',
+          '--path-prefix=notes,docs',
+          '--title-contains=one,two',
+          '--description-contains=three,four',
+        ]),
+        0,
+      );
+      final filter = store.filtersSeen.single!;
+      expect(filter.types, {'Guide', 'Report'});
+      expect(filter.tags, {'red', 'green'});
+      expect(filter.requiredTags, {'green', 'blue'});
+      expect(filter.statuses, {'stable'});
+      expect(filter.pathPrefixes, {'notes', 'docs'});
+      expect(filter.titleContains, 'one,two');
+      expect(filter.descriptionContains, 'three,four');
+      expect(errors, isEmpty);
+    },
+  );
+
   test('a validate run that stops still writes a parseable json or sarif '
       'result', () async {
     const bundle = 'test/fixtures/does-not-exist';
@@ -804,21 +905,23 @@ void main() {
     test('one background index runs per machine', () async {
       final running = knowledgeIn('stale', hold: Completer());
       final background = indexCli(running).run(['index', '.', '--background']);
-      await pumpEventQueue();
+      try {
+        await running.started.future;
 
-      expect(
-        await indexCli(knowledgeIn('stale')).run(['index', '.', '--detach']),
-        0,
-      );
-      expect(output.single, contains('already running'));
-      expect(spawned, isEmpty);
+        expect(
+          await indexCli(knowledgeIn('stale')).run(['index', '.', '--detach']),
+          0,
+        );
+        expect(output.single, contains('already running'));
+        expect(spawned, isEmpty);
 
-      // A child that lost the race to start exits without indexing.
-      final loser = knowledgeIn('stale');
-      expect(await indexCli(loser).run(['index', '.', '--background']), 0);
-      expect(loser.forced, isEmpty);
-
-      running.hold!.complete();
+        // A child that lost the race to start exits without indexing.
+        final loser = knowledgeIn('stale');
+        expect(await indexCli(loser).run(['index', '.', '--background']), 0);
+        expect(loser.forced, isEmpty);
+      } finally {
+        running.hold!.complete();
+      }
       expect(await background, 0);
       final next = knowledgeIn('stale');
       expect(await indexCli(next).run(['index', '.', '--background']), 0);
@@ -1303,6 +1406,7 @@ class _IndexKnowledge extends WayfinderKnowledgeStore {
   final List<String> unindexed;
   final String state;
   final Completer<void>? hold;
+  final started = Completer<void>();
   final forced = <bool>[];
 
   @override
@@ -1323,6 +1427,7 @@ class _IndexKnowledge extends WayfinderKnowledgeStore {
     WayfinderCancellation? cancel,
   }) async {
     forced.add(force);
+    if (!started.isCompleted) started.complete();
     await hold?.future;
     return WayfinderIndexResult(
       bundle: bundle.root,
@@ -1346,6 +1451,7 @@ class _SearchKnowledge extends WayfinderKnowledgeStore {
       );
   final limits = <int>[];
   final policies = <StaleIndexPolicy>[];
+  final filtersSeen = <KnowledgeMetadataFilter?>[];
 
   @override
   Future<KnowledgeBundleSearch> searchBundle(
@@ -1358,6 +1464,7 @@ class _SearchKnowledge extends WayfinderKnowledgeStore {
   }) async {
     limits.add(limit);
     policies.add(stale);
+    filtersSeen.add(filters);
     return KnowledgeBundleSearch(
       bundle,
       KnowledgeSearchResponse(matches: [], context: [], notices: []),

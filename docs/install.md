@@ -178,7 +178,8 @@ independently in [okf#43](https://github.com/btwld/okf/issues/43).
 ## Upgrade and troubleshoot
 
 Run `wayfinder update` to install the newest release and refresh the skills and
-plugin; `wayfinder update --check` only reports. A Homebrew installation is told
+plugin. `wayfinder update --check` only reports the latest stable release.
+Use `--version` separately for an explicit installation. A Homebrew installation is told
 to reinstall with the script, and a Dart installation prints its upgrade command. Interactive commands mention a newer release
 at most once a day, using one GitHub Releases API request that sends no bundle
 content. It never runs for MCP, CI or non-terminal use; set
