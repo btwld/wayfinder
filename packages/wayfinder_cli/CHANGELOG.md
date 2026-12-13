@@ -1,4 +1,4 @@
-# 0.5.0-beta.2 (unreleased)
+# 0.5.0-beta.2
 
 - Add `wayfinder lookup` for whole identifiers and `lookup --cell` for exact
   table cells. Both read live sources without a model or saved index.

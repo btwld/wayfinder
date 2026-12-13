@@ -1,4 +1,4 @@
-# 0.5.0-beta.2 (unreleased)
+# 0.5.0-beta.2
 
 - Add `lookupWayfinderLiteral` for exact identifiers and whole table cells in
   live concepts. It returns complete lines with bundle, path and line number.

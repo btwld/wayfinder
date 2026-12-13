@@ -9,7 +9,12 @@ The [store API](lib/src/storage/objectbox_store.dart) documents the
 when too few results survive filtering.
 
 Install the matching [ObjectBox native library](https://docs.objectbox.io/getting-started)
-for your Dart or Flutter app. For workspace development, the installer verifies
+for the `objectbox` version in your application's lockfile. For example,
+Dart package `6.0.0-rc.1` needs the native release candidate or a compatible
+newer runtime. The workspace installer pairs `6.0.0-preview.6` with the
+native `6.0.0-beta2` library for repository tests only.
+
+For workspace development, the installer verifies
 the archive against the pins in the [native asset manifest](tool/objectbox_assets/manifest.json).
 Update the root overrides for `objectbox` and `objectbox_generator` together
 with the installer and manifest when changing the workspace runtime.
