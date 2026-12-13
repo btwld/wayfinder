@@ -1,4 +1,4 @@
-# 0.6.0-beta.1 (unreleased)
+# 0.6.0-beta.1
 
 - Scope embedding input hashes by encoder source and effective model.
   Ambiguous legacy mutable entries re-encode once. Saved generation

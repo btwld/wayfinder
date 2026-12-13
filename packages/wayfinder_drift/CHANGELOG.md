@@ -1,4 +1,4 @@
-# 0.1.0-beta.1 (unreleased)
+# 0.1.0-beta.1
 
 - Snapshot mutable batches before asynchronous work so caller changes
   cannot pair the wrong metadata, IDs, vectors or removals. No schema change.

@@ -1,4 +1,4 @@
-# 0.1.0-beta.1 (unreleased)
+# 0.1.0-beta.1
 
 - Rescore returned candidates at extreme vector scales with scaled cosine.
   Native candidate selection remains approximate. Align the workspace

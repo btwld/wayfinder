@@ -65,11 +65,18 @@ The GitHub repository hosts the source, plugin and native release archives.
 
 ## Dart installation
 
-Requires Dart 3.11.0 or later. Install the development release:
+Requires Dart 3.11.0 or later. Unversioned activation installs the latest
+compatible stable release.
 
 ```bash
 dart pub global activate wayfinder_cli
 wayfinder validate ./knowledge
+```
+
+After publication, opt in to this prerelease with an explicit version.
+
+```bash
+dart pub global activate wayfinder_cli 0.5.0-beta.2
 ```
 
 Add the Dart pub cache's `bin` directory to your `PATH` if `wayfinder` is not found.
