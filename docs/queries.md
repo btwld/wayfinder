@@ -72,7 +72,7 @@ Concepts, indexes, logs and assets are unchanged.
 CLI exit status is 0 on success (zero matches included), 1 when OKF findings
 refuse a query, and 2 for input, I/O or cancellation errors. JSON refusals contain
 `error: "query-refused"` and the OKF `report`; other failures use the existing
-CLI diagnostic envelope. MCP failures have `isError: true`; empty output does not.
+CLI diagnostic envelope. An empty MCP page is a successful result.
 
 ## Save a query
 

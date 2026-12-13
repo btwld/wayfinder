@@ -323,7 +323,7 @@ decision rationale.
 wayfinder skills install [--agent=all|claude|agents]
 wayfinder skills status
 wayfinder setup [<project>] [--bundle=<path>] [--hooks] [--session-hooks]
-wayfinder update [--check] [--version=<version>]
+wayfinder update [--check | --version=<version>]
 ```
 
 Native bundles include the skill family. `skills install` uses the `wayfinder`
@@ -346,6 +346,8 @@ Setup checks the requested files and existing hooks before writing.
 Move customized hook scripts aside deliberately or integrate them manually.
 Setup removes only recognized historical Stop commands, preserves unrelated
 groups, and reports files that it could not safely restore after a failure.
+Use `update --check` for stable discovery and `update --version=<version>`
+for an explicit install. Combining the two returns exit 2.
 
 `setup --session-hooks` separately installs context-only `SessionStart` hooks
 for Claude, Codex, and Gemini, plus a managed `AGENTS.md` pointer for Grok, whose

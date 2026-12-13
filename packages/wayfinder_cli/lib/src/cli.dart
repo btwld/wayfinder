@@ -25,6 +25,53 @@ typedef WayfinderMcpServerFactory =
       WayfinderProfileResolver? profileResolver,
     });
 
+/// CLI spelling, query JSON field and help for each filter. Query validates
+/// duplicate values. Search intentionally collapses them into sets.
+enum _Filter {
+  tag('tag', 'tags', 'Match any exact tag'),
+  requiredTag('require-tag', 'required_tags', 'Require every specified tag'),
+  type('type', 'types', 'Match any exact concept type'),
+  status(
+    'status',
+    'statuses',
+    'Match any exact status; absent status is stable',
+  ),
+  prefix('path-prefix', 'path_prefixes', 'Match any concept path prefix'),
+  title(
+    'title-contains',
+    'title_contains',
+    'Literal case-insensitive title substring.',
+    multiple: false,
+  ),
+  description(
+    'description-contains',
+    'description_contains',
+    'Literal case-insensitive description substring.',
+    multiple: false,
+  );
+
+  const _Filter(this.flag, this.field, this.help, {this.multiple = true});
+
+  final String flag;
+  final String field;
+  final String help;
+  final bool multiple;
+
+  static void addTo(ArgParser parser) {
+    for (final filter in values) {
+      if (filter.multiple) {
+        parser.addMultiOption(
+          filter.flag,
+          splitCommas: true,
+          help: '${filter.help} (comma-separated or repeatable).',
+        );
+      } else {
+        parser.addOption(filter.flag, help: filter.help);
+      }
+    }
+  }
+}
+
 /// Wayfinder's application commands; validation shares the existing public API.
 class WayfinderCli {
   WayfinderCli({
@@ -142,10 +189,38 @@ class WayfinderCli {
     if (_notices &&
         command != null &&
         !command.startsWith('-') &&
+        !(command == 'validate' && _requestedOutput(arguments) != null) &&
         !{'mcp', 'query', 'update', 'session-context'}.contains(command)) {
       await _notifyNewerRelease();
     }
     return code;
+  }
+
+  // A parse failure has no ArgResults. Recover an unambiguous output
+  // request, respecting option arguments and the positional delimiter.
+  static String? _requestedOutput(List<String> arguments, [ArgParser? parser]) {
+    final command = arguments.firstOrNull;
+    if (command != 'validate' && command != 'query') return null;
+    final values = <String>{};
+    for (var i = 1; i < arguments.length; i++) {
+      final arg = arguments[i];
+      if (arg == '--') break;
+      if (arg == '--output' && i + 1 < arguments.length) {
+        values.add(arguments[++i]);
+      } else if (arg.startsWith('--output=')) {
+        values.add(arg.substring('--output='.length));
+      } else if (arg.startsWith('--') &&
+          parser?.commands[command]?.options[arg.substring(2)]?.isFlag ==
+              false) {
+        i++;
+      }
+    }
+    if (values.length != 1) return null;
+    return switch (values.single) {
+      'json' => 'json',
+      'sarif' when command == 'validate' => 'sarif',
+      _ => null,
+    };
   }
 
   /// Mentions a newer release on stderr, at most one network check a day.
@@ -212,49 +287,15 @@ class WayfinderCli {
           ..addFlag('background', negatable: false, hide: true);
       }
       if (name == 'search') {
-        command
-          ..addOption('bundle', help: 'Search only this project bundle name.')
-          ..addMultiOption(
-            'tag',
-            splitCommas: true,
-            help: 'Match any exact tag (comma-separated or repeatable).',
-          )
-          ..addMultiOption(
-            'require-tag',
-            splitCommas: true,
-            help:
-                'Require every specified tag (comma-separated or repeatable).',
-          )
-          ..addMultiOption(
-            'type',
-            splitCommas: true,
-            help:
-                'Match any exact concept type (comma-separated or repeatable).',
-          )
-          ..addMultiOption(
-            'status',
-            splitCommas: true,
-            help:
-                'Match any exact status; absent status is stable (comma-separated or repeatable).',
-          )
-          ..addMultiOption(
-            'path-prefix',
-            splitCommas: true,
-            help:
-                'Match any concept path prefix (comma-separated or repeatable).',
-          )
-          ..addOption(
-            'title-contains',
-            help: 'Literal case-insensitive title substring.',
-          )
-          ..addOption(
-            'description-contains',
-            help: 'Literal case-insensitive description substring.',
-          )
-          ..addOption(
-            'limit',
-            help: 'Maximum context passages (1–100; default 5).',
-          );
+        command.addOption(
+          'bundle',
+          help: 'Search only this project bundle name.',
+        );
+        _Filter.addTo(command);
+        command.addOption(
+          'limit',
+          help: 'Maximum context passages (1–100; default 5).',
+        );
       }
       parser.addCommand(name, command);
     }
@@ -268,18 +309,7 @@ class WayfinderCli {
       ..addMultiOption('select')
       ..addMultiOption('order-by', help: 'field[:asc|desc], repeatable.')
       ..addOption('group-by', allowed: ['type', 'effective_status']);
-    for (final flag in [
-      'type',
-      'tag',
-      'require-tag',
-      'status',
-      'path-prefix',
-    ]) {
-      queryCommand.addMultiOption(flag);
-    }
-    queryCommand
-      ..addOption('title-contains')
-      ..addOption('description-contains');
+    _Filter.addTo(queryCommand);
     parser.addCommand('query', queryCommand);
     parser.addCommand(
       'graph',
@@ -381,7 +411,8 @@ class WayfinderCli {
         ..addFlag(
           'check',
           negatable: false,
-          help: 'Only report whether a newer release exists.',
+          help:
+              'Only report whether a newer release exists. Cannot be combined with --version.',
         )
         ..addOption('version', help: 'Install this published version.'),
     );
@@ -425,6 +456,10 @@ class WayfinderCli {
       }
       final name = command.name!;
       indexing = name == 'index';
+      if (name == 'validate' || name == 'query') {
+        final output = command.option('output');
+        structuredOutput = output == 'text' ? null : output;
+      }
       if (name == 'session-context') {
         if (command.flag('help')) {
           _out('Usage: wayfinder session-context\n\nAgent startup context.');
@@ -571,7 +606,6 @@ class WayfinderCli {
         return 0;
       }
       if (name == 'query') {
-        structuredOutput = command.option('output') == 'json' ? 'json' : null;
         return await _query(command);
       }
       if (name == 'search') {
@@ -672,7 +706,6 @@ class WayfinderCli {
         return 0;
       }
       if (name == 'validate') {
-        structuredOutput = output == 'text' ? null : output;
         final rawConfig = command.option('config');
         final result = commandValidation(
           await validateWithProfileSources(
@@ -755,10 +788,12 @@ class WayfinderCli {
       }
       throw const WayfinderException('usage', 'Unknown command.');
     } on ArgParserException catch (error) {
+      structuredOutput = _requestedOutput(arguments, parser);
       message =
-          arguments.any(
-            (value) => value == '--mode' || value.startsWith('--mode='),
-          )
+          arguments.firstOrNull == 'search' &&
+              arguments.any(
+                (value) => value == '--mode' || value.startsWith('--mode='),
+              )
           ? 'Search uses dense retrieval only. Remove the retired --mode option.'
           : error.message;
     } on WayfinderQueryRefused catch (error) {
@@ -798,13 +833,7 @@ class WayfinderCli {
       );
     }
     final inlineFlags = [
-      'type',
-      'tag',
-      'require-tag',
-      'status',
-      'path-prefix',
-      'title-contains',
-      'description-contains',
+      for (final filter in _Filter.values) filter.flag,
       'select',
       'order-by',
       'group-by',
@@ -815,25 +844,14 @@ class WayfinderCli {
         'Saved queries cannot be combined with inline filters, columns or ordering.',
       );
     }
-    final where = <String, Object?>{};
-    for (final entry in {
-      'type': 'types',
-      'tag': 'tags',
-      'require-tag': 'required_tags',
-      'status': 'statuses',
-      'path-prefix': 'path_prefixes',
-    }.entries) {
-      if (command.wasParsed(entry.key)) {
-        where[entry.value] = command.multiOption(entry.key);
-      }
-    }
-    for (final flag in ['title-contains', 'description-contains']) {
-      if (command.wasParsed(flag)) {
-        where[flag.replaceAll('-', '_')] = command.option(flag);
-      }
-    }
     final query = <String, Object?>{
-      'where': where,
+      'where': <String, Object?>{
+        for (final filter in _Filter.values)
+          if (command.wasParsed(filter.flag))
+            filter.field: filter.multiple
+                ? command.multiOption(filter.flag)
+                : command.option(filter.flag),
+      },
       if (command.wasParsed('select')) 'select': command.multiOption('select'),
       if (command.wasParsed('order-by'))
         'order_by': [
@@ -905,13 +923,13 @@ class WayfinderCli {
     KnowledgeMetadataFilter filters;
     try {
       filters = KnowledgeMetadataFilter(
-        tags: command.multiOption('tag').toSet(),
-        requiredTags: command.multiOption('require-tag').toSet(),
-        types: command.multiOption('type').toSet(),
-        statuses: command.multiOption('status').toSet(),
-        pathPrefixes: command.multiOption('path-prefix').toSet(),
-        titleContains: command.option('title-contains'),
-        descriptionContains: command.option('description-contains'),
+        tags: command.multiOption(_Filter.tag.flag).toSet(),
+        requiredTags: command.multiOption(_Filter.requiredTag.flag).toSet(),
+        types: command.multiOption(_Filter.type.flag).toSet(),
+        statuses: command.multiOption(_Filter.status.flag).toSet(),
+        pathPrefixes: command.multiOption(_Filter.prefix.flag).toSet(),
+        titleContains: command.option(_Filter.title.flag),
+        descriptionContains: command.option(_Filter.description.flag),
       );
     } on ArgumentError catch (error) {
       throw WayfinderException('usage', error.message.toString());
