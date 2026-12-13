@@ -11,7 +11,12 @@ final class KnowledgeSearchFreshness {
   const KnowledgeSearchFreshness({
     this.refreshing = false,
     this.changedPaths = const {},
+    this.unindexedCount,
   });
+
+  /// Visible assets omitted from the generation that served the search.
+  /// Null when the provider did not supply coverage.
+  final int? unindexedCount;
 
   /// Another operation was refreshing the bundle's index, and the search
   /// served the last published generation

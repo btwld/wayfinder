@@ -7,7 +7,8 @@ const _nonBlank = r'[^\s\u0085]';
 
 /// The search a host tool accepts, as JSON: a `query` with a non-blank
 /// character and an optional `limit` from 1 to 100 (default 5). The CLI
-/// converts its arguments to numbers before parsing them with it.
+/// converts its arguments to numbers before parsing them with it. MCP can
+/// also pass nonempty effective `statuses` and request `includeCoverage`.
 final wayfinderSearchInput = Ack.object({
   'query': Ack.string()
       .minLength(1)
@@ -16,6 +17,8 @@ final wayfinderSearchInput = Ack.object({
         message: 'Query must contain non-whitespace characters.',
       ),
   'limit': Ack.integer().min(1).max(100).optional().withDefault(5),
+  'statuses': Ack.list(_value()).minItems(1).unique().optional(),
+  'includeCoverage': Ack.boolean().optional(),
 });
 
 AckSchema<String, String> _value() => Ack.string()

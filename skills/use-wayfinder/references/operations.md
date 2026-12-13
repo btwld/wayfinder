@@ -2,13 +2,17 @@
 
 ## Choose the interface
 
-Prefer Wayfinder MCP `search`, `index`, `validate`, `graph` tools (usually
+Prefer Wayfinder MCP `search`, `index`, `validate`, `query` and `graph` (usually
 `mcp__wayfinder__` or `mcp__plugin_wayfinder_wayfinder__`). Default launches discover
 configured `applies_to` bundles or `knowledge/`; explicit launch paths or
 `WAYFINDER_KNOWLEDGE_DIR` select one with single-bundle result shapes.
 Search takes `{"query": "<question>", "limit": 5}`, uses a local encoder and a
 global limit; no bundle list or retired `mode` field. Index refreshes selected
-bundles. Project validation/graph return independent `bundles` with name/path;
+bundles. For current guidance use `"statuses": ["stable"]` when appropriate.
+Omit the filter to include historical material. Set `"includeCoverage": true`
+to see excluded asset counts for the served generation. A miss says nothing
+about those assets. Use `query` for exact metadata or a saved view. Read its
+top-level `rows` or `groups` and check pagination. Project validation/graph return independent `bundles` with name/path;
 check every gate/exit code. Graph returns OKF JSON plus typed `field_edges` and
 accepts `types`, `path_prefixes`, `resolutions` filters.
 
@@ -39,9 +43,12 @@ For **graph**, `--type`, `--path-prefix` and `--resolution` are repeatable and m
 `types`, `path_prefixes` and `resolutions` filters.
 
 Use CLI `--output=json` for programmatic results. MCP returns JSON for
-`validate`, `index`, and `graph`, and Markdown for `search`. If neither the tools nor the
+`validate`, `index`, `query` and `graph`, and Markdown for `search`. If neither the tools nor the
 `wayfinder` command exist, say so and see [Troubleshooting](#troubleshooting)
 rather than silently falling back to grep-only answers.
+
+For invalid tool arguments, check for `isError: true` or, on older clients,
+JSON-RPC `-32602`. Pass exactly one of `query` or `saved`.
 
 ## Validate
 
