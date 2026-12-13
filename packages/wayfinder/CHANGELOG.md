@@ -1,5 +1,7 @@
 # 0.5.0-beta.2 (unreleased)
 
+- Add `lookupWayfinderLiteral` for exact identifiers and whole table cells in
+  live concepts. It returns complete lines with bundle, path and line number.
 - Refuse stale skill changes on apply. Replan after `resolution-stale`.
   Repair only the affected copy and read nested Git skill paths from the
   repository root. No Profile or lock migration is required.

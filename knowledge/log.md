@@ -3,6 +3,7 @@
 ## 2026-12-13
 
 * **Update**: [Run the contributor checks](ways-of-working/run-contributor-checks.md) Check the standalone release tool on Dart 3.13.0 and stable while retaining the Dart 3.11.0 workspace floor.
+* **Update**: [Query live concepts exactly](retrieval/query-live-concepts-exactly.md) Return complete source lines for identifiers and table cells in a separate lookup command.
 
 ## 2026-12-12
 
