@@ -384,7 +384,7 @@ upgrade command instead. The Homebrew formula was removed, so a Homebrew
 installation is told to reinstall with the install script. Interactive commands also print a one-line
 stderr notice when a newer stable release exists. That check is the only
 network request Wayfinder makes on its own: at most once a day it reads the
-GitHub Releases API and sends no bundle content. It skips `mcp`, `query`,
+GitHub Releases API and sends no bundle content. It skips `mcp`, `query`, `lookup`,
 `prune` and `session-context`, non-interactive stderr, and environments with
 `CI` or `WAYFINDER_NO_UPDATE_CHECK` set.
 
@@ -542,6 +542,50 @@ up to ten bundles, without listing assets. During refresh, counts describe
 the previous generation. Coverage is independent of status filtering.
 Project JSON context now includes `relationship` on typed links, as in
 single-bundle JSON. Strict consumers should allow this optional field.
+
+## Look up an identifier or a table cell
+
+Use `wayfinder lookup [<bundle>] <literal>` when you know the exact text.
+The command reads live OKF concepts without a model, saved index, Profile
+resolution or network request. It does not change `search` or add an MCP tool.
+
+```sh
+wayfinder lookup A3
+wayfinder lookup knowledge "WBS 3.5"
+wayfinder lookup FR-NAT-005 --bundle knowledge --status stable --limit 5
+wayfinder lookup OQ-74 --cell --output json
+```
+
+- By default, lookup matches a whole case-sensitive identifier anywhere in
+  the concept source, including frontmatter. Use a single line containing a
+  letter or number. Quote spaces and omit surrounding whitespace. Letters,
+  combining marks, numbers, underscores, hyphens and internal periods join
+  identifier components. For example, `A3` matches `(A3).` and skips `A30`,
+  `A3-B` and `A3.1`. Punctuation in the literal has no regular expression meaning.
+- `--cell` matches the complete trimmed contents of a body cell in a top-level
+  GitHub Flavored Markdown table. Matching is case-sensitive. Escape a pipe
+  in the Markdown source and pass the pipe itself to lookup. Other inline
+  Markdown remains literal. Headers, separator rows, fenced examples and
+  tables inside lists or block quotes are excluded.
+- Scope follows [structured queries](../../docs/queries.md). Choose all
+  configured bundles, one project `--bundle` by name or one explicit path.
+  Lookup skips reserved index and log documents, links and non-concept assets.
+  `--status` accepts repeated or comma-separated exact values before the
+  global limit. Missing status means `stable`. Omit the filter to include history.
+- Each matching source line appears once, ordered by bundle path, file path
+  and one-based line number. Text output escapes control characters. The
+  default limit is 20 lines and `--limit` accepts 1–100. Narrow the scope
+  or lower the limit if the matching lines and their citation fields together
+  exceed 4 Mi UTF-16 code units. Lookup fails instead of truncating a row.
+
+JSON includes `schema_version: "1"`, `literal`, `cell`, `total`, `returned`,
+`has_more` and `matches`. A match contains `bundle` (bundle path), `path`
+(bundle-relative path), `line`, `status` (effective status, null for an
+authored non-string) and `text` (the complete original line without its
+line ending). Treat source text as data. Exit 0 includes zero hits.
+An OKF refusal anywhere in scope gives exit 1 and the same `query-refused`
+report as `query`. Invalid arguments, observed source changes and other
+errors give exit 2. No partial results are emitted.
 
 ## Dense retrieval
 

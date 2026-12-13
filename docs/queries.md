@@ -4,6 +4,13 @@
 count; use `search` for ranked passages relevant to a question. Queries need no
 embedding model or saved index and make no update check or network request.
 
+For an exact identifier or a table cell, use
+[`lookup`](../packages/wayfinder_cli/README.md#look-up-an-identifier-or-a-table-cell).
+It returns complete source lines with one-based line numbers, including rows
+longer than a search passage. For example, run `wayfinder lookup knowledge A3`
+or `wayfinder lookup knowledge "Ash Point" --cell --output json` in a project
+that uses those identifiers or places.
+
 ```sh
 wayfinder query --type Guide --tag routing --output json
 wayfinder query knowledge --select title,type,tags --order-by title:asc

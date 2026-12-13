@@ -10,6 +10,7 @@ import 'cancellation.dart';
 import 'exception.dart';
 import 'metadata_filter.dart';
 import 'project_bundles.dart';
+import 'table_cell.dart';
 
 /// Project query columns. Identity is always returned separately.
 const wayfinderQueryColumns = [
@@ -221,36 +222,9 @@ Future<WayfinderQueryResult> queryWayfinderBundles(
   }
   final rows =
       <({ProjectBundle bundle, String path, Map<String, Object?> metadata})>[];
-  final observed = <({ProjectBundle bundle, String fingerprint})>[];
-  final identities = <String>{};
-  for (final bundle in bundles) {
-    throwIfCancelled(cancel);
-    if (!identities.add(bundle.path)) _invalid('Bundle paths must be unique.');
-    final before = await _fingerprint(bundle.root, cancel);
-    final loaded = await const OkfBundleLoader().inspect(bundle.root);
-    if (loaded.hasFindings) throw WayfinderQueryRefused(loaded.report);
-    final validation = loaded.validate();
-    if (!validation.isConformant) {
-      throw WayfinderQueryRefused(validation.report);
-    }
-    observed.add((bundle: bundle, fingerprint: before));
-    for (final entry in loaded.documents.entries) {
-      throwIfCancelled(cancel);
-      final metadata = entry.value.frontmatter;
-      if (query.filter.allows(metadata, entry.key)) {
-        rows.add((bundle: bundle, path: entry.key, metadata: metadata));
-      }
-    }
-  }
-  for (final entry in observed) {
-    if (await _fingerprint(entry.bundle.root, cancel) != entry.fingerprint) {
-      throw const WayfinderException(
-        'query-source-changed',
-        'Source files changed during the query; retry.',
-      );
-    }
-  }
-  throwIfCancelled(cancel);
+  await _visitConcepts(bundles, query.filter, cancel, (bundle, path, document) {
+    rows.add((bundle: bundle, path: path, metadata: document.frontmatter));
+  });
   Object? value(Map<String, Object?> raw, String field) =>
       field == 'effective_status'
       ? (raw.containsKey('status') ? raw['status'] : 'stable')
@@ -327,6 +301,147 @@ Future<WayfinderQueryResult> queryWayfinderBundles(
     'has_more': offset + page.length < output.length,
     grouped ? 'groups' : 'rows': page,
   });
+}
+
+/// One complete, unmodified source line (without its line ending).
+/// [bundle] is the project-relative bundle path, [path] the concept path
+/// within that bundle, [line] one-based and [status] the effective status
+/// (stable when absent, null for an authored non-string value).
+typedef WayfinderLiteralMatch = ({
+  String bundle,
+  String path,
+  int line,
+  String text,
+  String? status,
+});
+
+/// Looks up a case-sensitive literal in live OKF concepts. By default, match
+/// whole identifiers in frontmatter or Markdown. Letters, marks, digits,
+/// underscores, hyphens and internal periods continue an identifier.
+/// With [tableCell], match only complete Markdown table cells in the body.
+///
+/// Each matching line counts once. [filters] apply before [limit] (1–100).
+/// Results follow bundle path, source path and line order. The entire scope
+/// must pass the same read and validation checks as [queryWayfinderBundles].
+Future<({int total, List<WayfinderLiteralMatch> matches})>
+lookupWayfinderLiteral(
+  List<ProjectBundle> bundles,
+  String literal, {
+  bool tableCell = false,
+  int limit = 20,
+  KnowledgeMetadataFilter? filters,
+  WayfinderCancellation? cancel,
+}) async {
+  if (literal.isEmpty ||
+      literal.trim() != literal ||
+      RegExp(r'[\x00-\x1f\x7f-\x9f\u2028\u2029]').hasMatch(literal)) {
+    _invalid(
+      'Supply a nonblank single-line literal without surrounding whitespace.',
+    );
+  }
+  if (limit < 1 || limit > 100) _invalid('limit must be from 1 to 100.');
+  final identifier = tableCell ? null : _identifierPattern(literal);
+  final ordered = bundles.toList()..sort((a, b) => a.path.compareTo(b.path));
+  final matches = <WayfinderLiteralMatch>[];
+  var total = 0;
+  var remaining = 4 * 1024 * 1024;
+  await _visitConcepts(ordered, filters, cancel, (bundle, path, document) {
+    final lines = identifier == null
+        ? matchingTableCells(document, literal)
+        : _identifierLines(document.sourceText!, identifier);
+    for (final hit in lines) {
+      throwIfCancelled(cancel);
+      total++;
+      if (matches.length == limit) continue;
+      final status = switch (document.frontmatter) {
+        {'status': final String value} => value,
+        {'status': _} => null,
+        _ => 'stable',
+      };
+      remaining -=
+          hit.text.length +
+          bundle.path.length +
+          path.length +
+          (status?.length ?? 0);
+      if (remaining < 0) {
+        throw const WayfinderException(
+          'lookup-result-limit',
+          'Matching lines exceed the output size limit. Narrow the scope or reduce --limit.',
+        );
+      }
+      matches.add((
+        bundle: bundle.path,
+        path: path,
+        line: hit.line,
+        text: hit.text,
+        status: status,
+      ));
+    }
+  });
+  return (
+    total: total,
+    matches: List<WayfinderLiteralMatch>.unmodifiable(matches),
+  );
+}
+
+RegExp _identifierPattern(String literal) {
+  if (!RegExp(r'[\p{L}\p{N}]', unicode: true).hasMatch(literal)) {
+    _invalid('An identifier must contain a letter or number.');
+  }
+  // Keep a sentence-ending period distinct from a dotted ID component.
+  const part = r'[\p{L}\p{M}\p{N}_-]';
+  return RegExp(
+    '(?<!$part)(?<!$part\\.)${RegExp.escape(literal)}(?!$part)(?!\\.$part)',
+    unicode: true,
+  );
+}
+
+Iterable<({int line, String text})> _identifierLines(
+  String source,
+  RegExp pattern,
+) sync* {
+  for (final (index, text) in LineSplitter.split(source).indexed) {
+    if (pattern.hasMatch(text)) yield (line: index + 1, text: text);
+  }
+}
+
+// The loader supplies concept documents in sorted POSIX path order. Delay
+// publishing any result until all selected bundles pass the final check.
+Future<void> _visitConcepts(
+  List<ProjectBundle> bundles,
+  KnowledgeMetadataFilter? filter,
+  WayfinderCancellation? cancel,
+  void Function(ProjectBundle, String, OkfDocument) visit,
+) async {
+  final observed = <({ProjectBundle bundle, String fingerprint})>[];
+  final identities = <String>{};
+  for (final bundle in bundles) {
+    throwIfCancelled(cancel);
+    if (!identities.add(bundle.path)) _invalid('Bundle paths must be unique.');
+    final before = await _fingerprint(bundle.root, cancel);
+    final loaded = await const OkfBundleLoader().inspect(bundle.root);
+    if (loaded.hasFindings) throw WayfinderQueryRefused(loaded.report);
+    final validation = loaded.validate();
+    if (!validation.isConformant) {
+      throw WayfinderQueryRefused(validation.report);
+    }
+    observed.add((bundle: bundle, fingerprint: before));
+    for (final entry in loaded.documents.entries) {
+      throwIfCancelled(cancel);
+      if (filter == null || filter.allows(entry.value.frontmatter, entry.key)) {
+        visit(bundle, entry.key, entry.value);
+      }
+    }
+  }
+  for (final entry in observed) {
+    if (await _fingerprint(entry.bundle.root, cancel) != entry.fingerprint) {
+      throw const WayfinderException(
+        'query-source-changed',
+        'Source files changed during the query; retry.',
+      );
+    }
+  }
+  throwIfCancelled(cancel);
 }
 
 /// Selects exactly one explicit bundle, or the project's configured scope.

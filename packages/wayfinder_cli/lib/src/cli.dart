@@ -193,6 +193,7 @@ class WayfinderCli {
         !{
           'mcp',
           'query',
+          'lookup',
           'prune',
           'update',
           'session-context',
@@ -206,7 +207,9 @@ class WayfinderCli {
   // request, respecting option arguments and the positional delimiter.
   static String? _requestedOutput(List<String> arguments, [ArgParser? parser]) {
     final command = arguments.firstOrNull;
-    if (command != 'validate' && command != 'query') return null;
+    if (command != 'validate' && command != 'query' && command != 'lookup') {
+      return null;
+    }
     final values = <String>{};
     for (var i = 1; i < arguments.length; i++) {
       final arg = arguments[i];
@@ -310,6 +313,28 @@ class WayfinderCli {
       }
       parser.addCommand(name, command);
     }
+    parser.addCommand(
+      'lookup',
+      ArgParser()
+        ..addFlag('help', abbr: 'h', negatable: false)
+        ..addOption('output', allowed: ['text', 'json'], defaultsTo: 'text')
+        ..addOption('bundle', help: 'Look up only this project bundle name.')
+        ..addFlag(
+          'cell',
+          negatable: false,
+          help: 'Match a whole Markdown table cell instead of an identifier.',
+        )
+        ..addMultiOption(
+          'status',
+          splitCommas: true,
+          help: 'Match any exact status (repeatable). Absent status is stable.',
+        )
+        ..addOption(
+          'limit',
+          defaultsTo: '20',
+          help: 'Maximum matching lines (1–100).',
+        ),
+    );
     final queryCommand = ArgParser()
       ..addFlag('help', abbr: 'h', negatable: false)
       ..addOption('output', allowed: ['text', 'json'], defaultsTo: 'text')
@@ -455,6 +480,7 @@ class WayfinderCli {
           '  index [<bundle>]          Update saved local embeddings for changes\n'
           '  status <bundle>           Verify the saved index without loading a model\n'
           '  query [<bundle>]        Query concept metadata or a saved view\n'
+          '  lookup [<bundle>] <literal> Find exact identifiers or table cells in live files\n'
           '  search [<bundle>] <query> Search project bundles or an explicit path\n'
           '  graph <bundle>             Project the ordinary OKF relationship graph\n'
           '  get [<project>]            Resolve Profile sources and install their skills\n'
@@ -473,7 +499,7 @@ class WayfinderCli {
       if (command == null || options.rest.isNotEmpty) {
         throw const WayfinderException(
           'usage',
-          'Choose validate, index, status, search, query, graph, get, upgrade, prune, mcp, skills, setup or '
+          'Choose validate, index, status, search, query, lookup, graph, get, upgrade, prune, mcp, skills, setup or '
               'update. Run wayfinder --help.',
         );
       }
@@ -497,7 +523,7 @@ class WayfinderCli {
         }
         return await _previewMirrors(json: json);
       }
-      if (name == 'validate' || name == 'query') {
+      if (name == 'validate' || name == 'query' || name == 'lookup') {
         final output = command.option('output');
         structuredOutput = output == 'text' ? null : output;
       }
@@ -639,6 +665,17 @@ class WayfinderCli {
           sessionHooks: command.flag('session-hooks'),
         );
         return 0;
+      }
+      if (name == 'lookup') {
+        if (command.flag('help')) {
+          _out(
+            'Usage: wayfinder lookup [<bundle>] <literal> [options]\n\n'
+            'Find a case-sensitive whole identifier in live concepts. Quote literals containing spaces.\n'
+            '${parser.commands[name]!.usage}',
+          );
+          return 0;
+        }
+        return await _lookup(command);
       }
       if (command.flag('help')) {
         _out(
@@ -963,6 +1000,68 @@ class WayfinderCli {
       }
     }
     return errors.isEmpty ? 0 : 2;
+  }
+
+  Future<int> _lookup(ArgResults command) async {
+    final args = command.rest;
+    if (args.isEmpty || args.length > 2 || args.first.trim().isEmpty) {
+      throw const WayfinderException(
+        'usage',
+        'lookup requires one literal, with an optional explicit bundle path.',
+      );
+    }
+    final limit = int.tryParse(command.option('limit')!, radix: 10);
+    if (limit == null || limit < 1 || limit > 100) {
+      throw const WayfinderException(
+        'usage',
+        '--limit must be an integer from 1 to 100.',
+      );
+    }
+    final filter = KnowledgeMetadataFilter(
+      statuses: command.multiOption('status').toSet(),
+    );
+    final bundles = await discoverWayfinderQueryBundles(
+      _workingDirectory,
+      explicitPath: args.length == 2 ? args.first : null,
+      bundleName: command.option('bundle'),
+    );
+    final result = await lookupWayfinderLiteral(
+      bundles,
+      args.last,
+      tableCell: command.flag('cell'),
+      filters: filter,
+      limit: limit,
+    );
+    final returned = result.matches.length;
+    if (command.option('output') == 'json') {
+      _json({
+        'schema_version': '1',
+        'literal': args.last,
+        'cell': command.flag('cell'),
+        'total': result.total,
+        'returned': returned,
+        'has_more': returned < result.total,
+        'matches': [
+          for (final match in result.matches)
+            {
+              'bundle': match.bundle,
+              'path': match.path,
+              'line': match.line,
+              'status': match.status,
+              'text': match.text,
+            },
+        ],
+      });
+    } else {
+      _out(
+        [
+          '$returned of ${result.total} matching lines.',
+          for (final match in result.matches)
+            '${_singleLine(match.bundle)}/${_singleLine(match.path)}:${match.line}: ${_singleLine(match.text)}',
+        ].join('\n'),
+      );
+    }
+    return 0;
   }
 
   Future<int> _query(ArgResults command) async {

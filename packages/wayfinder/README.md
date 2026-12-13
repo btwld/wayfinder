@@ -774,3 +774,11 @@ decisions.
 ## Structured knowledge queries
 
 See the [query guide](../../docs/queries.md) for exact live concept queries and saved views through the core Dart API, CLI and MCP. Queries need no model/index and preserve Profile and search behavior.
+
+Use `lookupWayfinderLiteral` from `project.dart` for one-based source lines
+containing a whole identifier, or pass `tableCell: true` for complete Markdown
+table cells. It accepts the same discovered bundles, metadata filter and
+cancellation as live queries. The result contains `total` and an immutable
+`matches` list, limited to 20 lines by default. See the
+[lookup guide](../wayfinder_cli/README.md#look-up-an-identifier-or-a-table-cell)
+for matching and citation details.

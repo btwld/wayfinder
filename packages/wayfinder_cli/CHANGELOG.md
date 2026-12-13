@@ -1,5 +1,7 @@
 # 0.5.0-beta.2 (unreleased)
 
+- Add `wayfinder lookup` for whole identifiers and `lookup --cell` for exact
+  table cells. Both read live sources without a model or saved index.
 - Add `wayfinder index --progress` to show foreground progress on stderr.
 - Refuse unmanaged hook replacements before setup writes. Preserve custom
   handlers, respect existing Git hook routing and refresh the correct

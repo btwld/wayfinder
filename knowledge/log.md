@@ -4,6 +4,7 @@
 
 * **Update**: [Ration hosted runners](ways-of-working/ration-hosted-runners.md) Document the manual three-platform CI checks and the separate [native release gates](ways-of-working/release-wayfinder.md#native-distribution).
 * **Update**: [Run the contributor checks](ways-of-working/run-contributor-checks.md) Check the standalone release tool on Dart 3.13.0 and stable while retaining the Dart 3.11.0 workspace floor.
+* **Update**: [Query live concepts exactly](retrieval/query-live-concepts-exactly.md) Return complete source lines for identifiers and table cells in a separate lookup command.
 
 ## 2026-12-12
 
