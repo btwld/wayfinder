@@ -19,8 +19,9 @@ unpublished; 0.2 replaces the provisional 0.1 backend/search signatures.
 
 ## The knowledge graph
 
-`layOutKnowledgeGraph` turns a `KnowledgeGraph` into a `KnowledgeGraphScene`, laying
-out a large graph on another isolate. `KnowledgeGraphCanvas` draws the scene, with
+`layOutKnowledgeGraph` turns a `KnowledgeGraph` into a `KnowledgeGraphScene`.
+Large graphs use a separate isolate on native platforms. On the web, layout
+runs on the current event loop. `KnowledgeGraphCanvas` draws the scene, with
 pan, zoom, hover cards and a legend.
 
 ```dart

@@ -105,6 +105,7 @@ final class _KnowledgeReaderState extends State<KnowledgeReader> {
                 ? const Center(child: Text('Refresh to open knowledge.'))
                 : LayoutBuilder(
                     builder: (context, constraints) {
+                      final bundlePath = bundle?.summary.path;
                       final files = [
                         ...?(bundle?.files),
                         ...snapshot.files.where((f) => f.handle.bundle == null),
@@ -124,7 +125,7 @@ final class _KnowledgeReaderState extends State<KnowledgeReader> {
                                 for (final f in files)
                                   DropdownMenuItem(
                                     value: f,
-                                    child: Text(_fileLabel(f, snapshot)),
+                                    child: Text(_fileLabel(f, bundlePath)),
                                   ),
                               ],
                               onChanged: (file) {
@@ -142,19 +143,20 @@ final class _KnowledgeReaderState extends State<KnowledgeReader> {
                         children: [
                           SizedBox(
                             width: 240,
-                            child: ListView(
-                              children: [
-                                for (final file in files)
-                                  ListTile(
-                                    key: ValueKey(file.handle),
-                                    selected: identical(file, c.selectedFile),
-                                    title: Text(_fileLabel(file, snapshot)),
-                                    onTap: () {
-                                      setState(() => view = _View.read);
-                                      c.openFile(file);
-                                    },
-                                  ),
-                              ],
+                            child: ListView.builder(
+                              itemCount: files.length,
+                              itemBuilder: (context, index) {
+                                final file = files[index];
+                                return ListTile(
+                                  key: ValueKey(file.handle),
+                                  selected: identical(file, c.selectedFile),
+                                  title: Text(_fileLabel(file, bundlePath)),
+                                  onTap: () {
+                                    setState(() => view = _View.read);
+                                    c.openFile(file);
+                                  },
+                                );
+                              },
                             ),
                           ),
                           const VerticalDivider(width: 1),
@@ -169,14 +171,11 @@ final class _KnowledgeReaderState extends State<KnowledgeReader> {
     },
   );
 
-  String _fileLabel(
-    KnowledgeResourceEntry file,
-    KnowledgeProjectSnapshot snapshot,
-  ) {
+  String _fileLabel(KnowledgeResourceEntry file, String? bundlePath) {
     final bundleId = file.handle.bundle;
     final path = bundleId == null
         ? 'Project: ${file.handle.path}'
-        : '${snapshot.bundle(bundleId).summary.path}/${file.handle.path}';
+        : '$bundlePath/${file.handle.path}';
     final failure = file.captureFailure;
     if (failure == null) return path;
     return '$path · ${failure.message} · ${file.sizeBytes} bytes';

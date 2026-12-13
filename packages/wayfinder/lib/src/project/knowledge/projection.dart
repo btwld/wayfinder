@@ -1,5 +1,6 @@
 import 'dart:convert';
 
+import 'package:collection/collection.dart';
 import 'package:okf/okf.dart';
 import 'package:path/path.dart' as p;
 
@@ -91,6 +92,32 @@ KnowledgeCapturedBundle projectCapturedBundle({
         path: e.resolvedPath == null ? null : '$path/${e.resolvedPath}',
       ),
   ];
+  // Preserve graph order and multiplicity. A written source resource
+  // resolves relative to the referring concept, even across identical names.
+  final related = fields.groupListsBy((edge) => edge.source);
+  final backlinks = edges
+      .where(
+        (edge) => edge.resolution == KnowledgeLinkResolution.resolvedConcept,
+      )
+      .groupListsBy((edge) => edge.target);
+  final reads = <OkfConceptId, List<OkfGraphEdge>>{};
+  final sourcePaths = <(OkfConceptId, String), String?>{};
+  for (final edge in graph.edges) {
+    switch (edge.origin) {
+      case OkfGraphEdgeOrigin.sourceResource:
+        sourcePaths.putIfAbsent((
+          edge.source,
+          edge.rawTarget,
+        ), () => edge.resolvedPath);
+      case OkfGraphEdgeOrigin.computation:
+      case OkfGraphEdgeOrigin.executorResource:
+      case OkfGraphEdgeOrigin.attesterResource:
+      case OkfGraphEdgeOrigin.bodyLink:
+        (reads[edge.source] ??= []).add(edge);
+      case OkfGraphEdgeOrigin.resource:
+        break;
+    }
+  }
   final concepts = <KnowledgeConcept>[];
   for (final entry in bundle.concepts.entries) {
     final cid = entry.key.value;
@@ -103,15 +130,6 @@ KnowledgeCapturedBundle projectCapturedBundle({
         ? 1
         : (doc.bodyStartLine ?? 1).clamp(1, lineCount);
     final filePath = '$path/${entry.key.documentPath}';
-    final related = fields.where((e) => e.source == entry.key);
-    final reads = graph.edges.where(
-      (e) =>
-          e.source == entry.key &&
-          (e.origin == OkfGraphEdgeOrigin.computation ||
-              e.origin == OkfGraphEdgeOrigin.executorResource ||
-              e.origin == OkfGraphEdgeOrigin.attesterResource ||
-              e.origin == OkfGraphEdgeOrigin.bodyLink),
-    );
     concepts.add(
       KnowledgeConcept(
         bundle: id,
@@ -138,20 +156,12 @@ KnowledgeCapturedBundle projectCapturedBundle({
               author: s.author,
               path: _projectPath(
                 path,
-                graph.edges
-                    .where(
-                      (e) =>
-                          e.source == entry.key &&
-                          e.origin == OkfGraphEdgeOrigin.sourceResource &&
-                          e.rawTarget == s.resource?.trim(),
-                    )
-                    .firstOrNull
-                    ?.resolvedPath,
+                sourcePaths[(entry.key, s.resource?.trim())],
               ),
             ),
         ],
         relationships: [
-          for (final e in related)
+          for (final e in related[entry.key] ?? const <OkfFieldEdge>[])
             KnowledgeConceptRelationship(
               relationship: e.name,
               target: e.rawTarget,
@@ -161,11 +171,7 @@ KnowledgeCapturedBundle projectCapturedBundle({
             ),
         ],
         backlinks: [
-          for (final e in edges.where(
-            (e) =>
-                e.resolution == KnowledgeLinkResolution.resolvedConcept &&
-                e.target == cid,
-          ))
+          for (final e in backlinks[cid] ?? const <KnowledgeGraphEdge>[])
             KnowledgeBacklink(
               conceptId: e.source,
               path: '$path/${e.source}.md',
@@ -198,7 +204,7 @@ KnowledgeCapturedBundle projectCapturedBundle({
             ? KnowledgeComputation(
                 runtime: m.runtime,
                 reads: [
-                  for (final e in reads)
+                  for (final e in reads[entry.key] ?? const <OkfGraphEdge>[])
                     KnowledgeComputationInput(
                       target: e.rawTarget,
                       origin: origin(e.origin),

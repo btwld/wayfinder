@@ -2,13 +2,18 @@ import 'dart:convert';
 
 import 'package:wayfinder/knowledge.dart';
 
-KnowledgeCapture readerFixture() => KnowledgeCapture(
+KnowledgeCapture readerFixture({
+  String secondId = 'second',
+  String secondBody = 'second body',
+}) => KnowledgeCapture(
   files: [
-    for (final name in ['first', 'second'])
+    for (final name in ['first', secondId])
       KnowledgeCapturedFile(
         bundle: 'docs',
         path: '$name.md',
-        bytes: utf8.encode('---\ntype: Guide\ntitle: $name\n---\n$name body'),
+        bytes: utf8.encode(
+          '---\ntype: Guide\ntitle: $name\n---\n${name == secondId ? secondBody : 'first body'}',
+        ),
       ),
     KnowledgeCapturedFile(
       bundle: 'docs',
@@ -30,7 +35,7 @@ KnowledgeCapture readerFixture() => KnowledgeCapture(
         conceptCount: 2,
       ),
       concepts: [
-        for (final name in ['first', 'second'])
+        for (final name in ['first', secondId])
           KnowledgeConcept(
             bundle: 'docs',
             id: name,
@@ -41,11 +46,11 @@ KnowledgeCapture readerFixture() => KnowledgeCapture(
             status: 'draft',
             trust: KnowledgeTrust.unverified,
             frontmatter: const {},
-            body: '$name body',
+            body: name == secondId ? secondBody : 'first body',
             lineCount: 5,
           ),
       ],
-      graph: const KnowledgeGraph(
+      graph: KnowledgeGraph(
         bundle: 'docs',
         nodes: [
           KnowledgeGraphNode(
@@ -55,16 +60,16 @@ KnowledgeCapture readerFixture() => KnowledgeCapture(
             type: 'Guide',
           ),
           KnowledgeGraphNode(
-            id: 'second',
-            path: 'knowledge/second.md',
-            title: 'second',
+            id: secondId,
+            path: 'knowledge/$secondId.md',
+            title: secondId,
             type: 'Guide',
           ),
         ],
         edges: [
           KnowledgeGraphEdge(
             source: 'first',
-            target: 'second',
+            target: secondId,
             origin: KnowledgeLinkOrigin.body,
             resolution: KnowledgeLinkResolution.resolvedConcept,
           ),
