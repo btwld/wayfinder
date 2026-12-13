@@ -163,7 +163,9 @@ void main() {
   group('project MCP configuration', () {
     late String project;
     setUp(() async {
-      project = (await Directory(p.join(root.path, 'project')).create()).path;
+      // Setup uses the resolved project path in Git calls and rollback errors.
+      final directory = await Directory(p.join(root.path, 'project')).create();
+      project = await directory.resolveSymbolicLinks();
     });
     Map<String, Object?> config() =>
         jsonDecode(File(p.join(project, '.mcp.json')).readAsStringSync())
