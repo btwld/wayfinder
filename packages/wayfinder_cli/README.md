@@ -284,13 +284,22 @@ local writes. There is no per-call bundle override. Search uses dense retrieval
 only; a verified local encoder is required. Unsupported request fields, including
 retired `mode`, are rejected.
 
+To receive `notifications/progress` for `index`, give each active
+`tools/call` a distinct string or integer `params._meta.progressToken`.
+Leave `arguments` empty. The sequence increases across bundles, with no
+total. Messages identify the bundle by number. Updates can be skipped,
+so use the tool response to determine success. A later bundle can fail
+after an earlier one has been indexed.
+
 The server keeps one lazily opened encoder across index/search calls; they use
 it one call into the model at a time (a batch of passages or one query), so a
 search runs between an index's batches instead of after it. The CLI delegates
 MCP retrieval ownership to the server, so `wayfinder mcp` uses this persistent
 lifetime. An explicit Dart `knowledge` factory override keeps the caller's
-chosen lifetime. Each call still checks source freshness. Failed calls evict
-the encoder; disconnect drains accepted calls and disposes it. The service also retains parsed snapshots in an
+chosen lifetime. Each call still checks source freshness. An encoder failure
+evicts that encoder. A busy refusal or cancellation alone leaves it available.
+Disconnect drains accepted calls and disposes the encoder. The service also
+retains parsed snapshots in an
 LRU cache bounded by 64 MiB of UTF-8 JSON text across bundles. Every call rereads
 the pointer and snapshot text; reuse requires the same canonical index directory,
 generation, and complete text. Changed, missing, or invalid records, failed

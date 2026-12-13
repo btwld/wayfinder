@@ -8,6 +8,8 @@
 - MCP search accepts optional `statuses` and `includeCoverage`. Default
   Markdown is unchanged. Strict project JSON consumers should allow
   `relationship` on typed context links.
+- MCP `index` sends progress notifications when the client supplies a
+  `progressToken` in request metadata. Tool arguments and results are unchanged.
 - Add `wayfinder prune --dry-run [--output text|json]` to inspect Profile
   mirrors and clone staging offline. The command requires a dry run, skips
   update notices and leaves all entries in place.

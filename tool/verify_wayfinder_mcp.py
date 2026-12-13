@@ -45,6 +45,8 @@ class Session:
         self.process.stdin.flush()
 
     def request(self, method, params):
+        self.progress = []
+        token = params.get("_meta", {}).get("progressToken")
         self.next_id += 1
         self.send({"id": self.next_id, "method": method, "params": params})
         deadline = time.monotonic() + 120
@@ -54,6 +56,12 @@ class Session:
                 raise message
             assert message.get("jsonrpc") == "2.0", message
             if "id" not in message:
+                if message.get("method") == "notifications/progress":
+                    event = message["params"]
+                    assert token is not None and event["progressToken"] == token, message
+                    assert "total" not in event, message
+                    assert event["progress"] > (self.progress[-1]["progress"] if self.progress else 0), message
+                    self.progress.append(event)
                 continue
             assert message["id"] == self.next_id, message
             assert "error" not in message, message
@@ -67,8 +75,11 @@ class Session:
         assert result["serverInfo"]["name"] == "wayfinder"
         self.send({"method": "notifications/initialized"})
 
-    def tool(self, name, arguments=None, error=False):
-        result = self.request("tools/call", {"name": name, "arguments": arguments or {}})
+    def tool(self, name, arguments=None, error=False, token=None):
+        params = {"name": name, "arguments": arguments or {}}
+        if token is not None:
+            params["_meta"] = {"progressToken": token}
+        result = self.request("tools/call", params)
         assert bool(result.get("isError")) == error, result
         text = result["content"][0]["text"]
         return text if error or name == "search" else json.loads(text)
@@ -92,6 +103,7 @@ class Session:
             if isinstance(message, Exception):
                 raise message
             assert message.get("jsonrpc") == "2.0", message
+            assert message.get("method") != "notifications/progress", message
 
 
 def main():
@@ -155,7 +167,9 @@ def main():
             check("missing-index", lambda: server.tool("search", {"query": "password"}, error=True))
             check("missing-model", lambda: server.tool("index", error=True))
             hidden.rename(model)
-            first = check("first-index", lambda: server.tool("index"))
+            first = check("first-index", lambda: server.tool("index", token="refresh"))
+            assert server.progress[0]["message"] == "Bundle 1 started"
+            assert server.progress[-1]["message"].startswith("Bundle 1 succeeded current=false ")
             assert first["embeddedChunks"] > 0
             pointer = Path(first["index"]) / "current"
             generation = pointer.read_text()
@@ -169,7 +183,8 @@ def main():
             assert "### knowledge/recovery.md:" in found
             assert "[stable; match]" in found
             assert pointer.read_text() == generation
-            unchanged = check("reuse-vectors", lambda: server.tool("index"))
+            unchanged = check("reuse-vectors", lambda: server.tool("index", token=0))
+            assert server.progress[-1]["message"].startswith("Bundle 1 succeeded current=true ")
             assert unchanged["embeddedChunks"] == 0
             check("reject-root-override", lambda: server.tool("index", {"bundle": str(temp)}, error=True))
             check("reject-invalid-limit", lambda: server.tool("search", {"query": "x", "limit": 0}, error=True))
@@ -208,7 +223,10 @@ def main():
         server = Session(binary, None, temp, env)
         try:
             check("project-initialize", server.initialize)
-            indexed = check("project-index", lambda: server.tool("index"))
+            indexed = check("project-index", lambda: server.tool("index", token=23))
+            completed = [event["message"].split()[1] for event in server.progress
+                         if " succeeded " in event["message"]]
+            assert completed == ["1", "2"], server.progress
             assert {b["path"] for b in indexed["bundles"]} == {"knowledge", kit_path}
             found = check("project-search", lambda: server.tool("search", {"query": "password", "limit": 100}))
             assert "### knowledge/recovery.md:" in found
@@ -262,7 +280,10 @@ def main():
                 with (index / "writer.lock").open("a") as lock:
                     fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
                     busy = check("index-busy-while-held",
-                                 lambda: server.tool("index", error=True))
+                                 lambda: server.tool("index", error=True, token="busy"))
+                    assert [event["message"] for event in server.progress] == [
+                        "Bundle 1 started", "Bundle 1 failed index-busy",
+                    ]
                     assert "busy" in busy, busy
                     served = check("search-while-indexing", lambda:
                                    server.tool("search", {"query": "password"}))

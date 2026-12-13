@@ -16,6 +16,14 @@ top-level `rows` or `groups` and check pagination. Project validation/graph retu
 check every gate/exit code. Graph returns OKF JSON plus typed `field_edges` and
 accepts `types`, `path_prefixes`, `resolutions` filters.
 
+MCP clients can request `index` progress with a string or integer
+`params._meta.progressToken` on `tools/call`. Keep `arguments` empty and use
+a distinct token for each active request. The server sends best-effort
+`notifications/progress` with a sequence increasing across all bundles and
+no total. Messages identify bundles by ordinal. Intermediate updates may
+be combined or dropped. Wait for the tool response to determine success.
+A later failure or disconnect can leave an earlier bundle indexed.
+
 Otherwise use the **CLI**. Search/index default to all project bundles listed by
 the nearest `wayfinder.json`, or conventional `knowledge/` without configuration.
 Use `--bundle <folder-name>` to filter; explicit paths still select one bundle:
