@@ -486,7 +486,7 @@ void main() {
   for (final protocol in [McpProtocol.legacy, McpProtocol.require2026]) {
     group('$protocol', () {
       late McpClient client;
-      late IOStreamTransport serverTransport;
+      late _ProgressTransport serverTransport;
       late Future<void> serving;
       late _Knowledge knowledge;
       late String root;
@@ -499,7 +499,7 @@ void main() {
         addTearDown(() => incoming.close());
         final outgoing = StreamController<List<int>>();
         addTearDown(() => outgoing.close());
-        serverTransport = IOStreamTransport(
+        serverTransport = _ProgressTransport(
           stream: incoming.stream,
           sink: outgoing.sink,
         );
@@ -521,6 +521,191 @@ void main() {
         await serverTransport.close();
         await serving;
         expect(knowledge.disposed, isTrue);
+      });
+
+      test('index only accepts a progress token in request metadata', () async {
+        final tool = (await client.listTools()).tools.singleWhere(
+          (t) => t.name == 'index',
+        );
+        final schema = tool.inputSchema.toJson();
+        expect(schema, {'type': 'object', 'additionalProperties': false});
+        final invalid = await client.callTool(
+          const CallToolRequest(name: 'index', arguments: {'progressToken': 1}),
+        );
+        expect(invalid.isError, isTrue);
+        for (final token in <Object?>[null, true, 0.5, [], {}]) {
+          expect(
+            () => JsonRpcMessage.fromJson({
+              'jsonrpc': '2.0',
+              'id': 1,
+              'method': 'tools/call',
+              'params': {
+                'name': 'index',
+                '_meta': {'progressToken': token},
+              },
+            }),
+            throwsFormatException,
+          );
+        }
+        expect(knowledge.calls, isEmpty);
+        final plain = await client.callTool(
+          const CallToolRequest(name: 'index'),
+        );
+        // The SDK also accepts an integral double. Only Dart int and
+        // String tokens enable Wayfinder's observer.
+        expect((await _index(client, 2.0)).toJson(), plain.toJson());
+        expect(serverTransport.events, isEmpty);
+        final events = <Progress>[];
+        final observed = await client.callTool(
+          const CallToolRequest(name: 'index'),
+          options: RequestOptions(onprogress: events.add),
+        );
+        expect(observed.toJson(), plain.toJson());
+        expect(events.first.message, 'Bundle 1 started');
+        expect(
+          events.last.message,
+          'Bundle 1 succeeded current=false embedded=3 written=3 removed=0',
+        );
+      });
+
+      test('active tokens are distinct, exclusive and reusable', () async {
+        final release = knowledge.finishIndex = Completer<void>();
+        final first = _index(client, 7);
+        await knowledge.indexStarted.future;
+        knowledge.finishIndex = null;
+        try {
+          // Neither duplicate may release the owner's reservation.
+          for (var i = 0; i < 2; i++) {
+            expect((await _index(client, 7)).isError, isFalse);
+          }
+          expect((await _index(client, '7')).isError, isFalse);
+          expect(serverTransport.messages(7), ['Bundle 1 started']);
+          expect(
+            serverTransport.messages('7').last,
+            startsWith('Bundle 1 succeeded'),
+          );
+        } finally {
+          release.complete();
+        }
+        expect((await first).isError, isFalse);
+        expect(
+          serverTransport.messages(7).last,
+          startsWith('Bundle 1 succeeded'),
+        );
+        serverTransport.events.clear();
+        await _index(client, 7);
+        expect(serverTransport.messages(7).first, 'Bundle 1 started');
+      });
+
+      test('coalesces a burst while a notification is in flight', () async {
+        final sent = Completer<void>();
+        final burst = Completer<void>();
+        final resume = Completer<void>();
+        serverTransport.beforeProgress = () => sent.future;
+        knowledge.onIndex = (bundle, notify) async {
+          for (var i = 0; i <= 100; i++) {
+            notify!(
+              IndexProgress(IndexPhase.embedding, completed: i, total: 100),
+            );
+          }
+          burst.complete();
+          await resume.future;
+        };
+        final call = _index(client, 'burst');
+        await burst.future;
+        await Future<void>.delayed(Duration.zero);
+        expect(serverTransport.events, hasLength(1));
+        sent.complete();
+        await Future<void>.delayed(Duration.zero);
+        resume.complete();
+        expect((await call).isError, isFalse);
+        expect(serverTransport.messages('burst'), [
+          'Bundle 1 started',
+          'Bundle 1 embedding 100/100',
+          startsWith('Bundle 1 succeeded'),
+        ]);
+      });
+
+      test(
+        'a stalled or broken observer cannot fail or hang indexing',
+        () async {
+          final stalled = Completer<void>();
+          serverTransport.beforeProgress = () => stalled.future;
+          final result = await _index(
+            client,
+            'slow',
+          ).timeout(const Duration(seconds: 5));
+          expect(_payload(result)['embeddedChunks'], 3);
+          stalled.completeError(StateError('late failure'));
+          serverTransport.beforeProgress = () async =>
+              throw StateError('broken');
+          final broken = await _index(client, 'broken');
+          expect(broken.toJson(), result.toJson());
+          expect(serverTransport.messages('slow'), ['Bundle 1 started']);
+          expect(serverTransport.messages('broken'), ['Bundle 1 started']);
+        },
+      );
+
+      test(
+        'aborting a blocked observer drops pending updates and keeps indexing',
+        () async {
+          final blocked = Completer<void>();
+          final entered = Completer<void>();
+          final release = knowledge.finishIndex = Completer<void>();
+          serverTransport.beforeProgress = () {
+            if (!entered.isCompleted) entered.complete();
+            return blocked.future;
+          };
+          knowledge.onIndex = (bundle, notify) async {
+            notify!(const IndexProgress(IndexPhase.loading));
+          };
+          final abort = BasicAbortController();
+          final call = client.callTool(
+            const CallToolRequest(name: 'index'),
+            options: RequestOptions(onprogress: (_) {}, signal: abort.signal),
+          );
+          final cancelled = expectLater(call, throwsA(anything));
+          await entered.future;
+          abort.abort('stop observing');
+          await cancelled;
+          // Ensure the cancellation has reached the server.
+          await client.listTools();
+          blocked.complete();
+          release.complete();
+          knowledge.finishIndex = null;
+          await Future<void>.delayed(Duration.zero);
+          expect(knowledge.indexFinished, isTrue);
+          expect(serverTransport.events, hasLength(1));
+        },
+      );
+
+      test('only the store outcome completes a bundle', () async {
+        knowledge.current = true;
+        knowledge.onIndex = (bundle, notify) async {
+          notify!(const IndexProgress(IndexPhase.scanning));
+          await Future<void>.delayed(Duration.zero);
+        };
+        expect(_payload(await _index(client, 'current'))['current'], true);
+        expect(serverTransport.messages('current'), [
+          'Bundle 1 started',
+          'Bundle 1 scanning',
+          'Bundle 1 succeeded current=true embedded=0 written=0 removed=0',
+        ]);
+        for (final code in ['cancelled', 'private-code']) {
+          knowledge.onIndex = (bundle, notify) async {
+            notify!(const IndexProgress(IndexPhase.publishing));
+            await Future<void>.delayed(Duration.zero);
+            throw WayfinderException(code, 'private path');
+          };
+          final failure = await _index(client, code);
+          expect(failure.isError, isTrue);
+          expect((failure.content.single as TextContent).text, 'private path');
+          expect(serverTransport.messages(code), [
+            'Bundle 1 started',
+            'Bundle 1 publishing',
+            code == 'cancelled' ? 'Bundle 1 cancelled' : 'Bundle 1 failed',
+          ]);
+        }
       });
 
       test('MCP rejects every supplied retired mode', () async {
@@ -903,7 +1088,7 @@ void main() {
         'disconnect drains an active operation before completing serve',
         () async {
           knowledge.finishIndex = Completer<void>();
-          final call = client.callTool(const CallToolRequest(name: 'index'));
+          final call = _index(client, 'disconnect');
           // Disconnect can reject the pending client request; observe it before closing.
           final observed = call.then<void>((_) {}, onError: (Object _) {});
           await knowledge.indexStarted.future;
@@ -918,6 +1103,7 @@ void main() {
           await completion;
           await observed;
           expect(knowledge.indexFinished, true);
+          expect(serverTransport.messages('disconnect'), ['Bundle 1 started']);
         },
       );
     });
@@ -926,7 +1112,7 @@ void main() {
       late Directory project;
       late _Knowledge knowledge;
       late McpClient client;
-      late IOStreamTransport serverTransport;
+      late _ProgressTransport serverTransport;
       late Future<void> serving;
       const paths = ['.wayfinder/bundles/shared-kit', 'knowledge'];
       Future<void> configure(List<String> bundles) =>
@@ -968,7 +1154,7 @@ void main() {
         addTearDown(() => incoming.close());
         final outgoing = StreamController<List<int>>();
         addTearDown(() => outgoing.close());
-        serverTransport = IOStreamTransport(
+        serverTransport = _ProgressTransport(
           stream: incoming.stream,
           sink: outgoing.sink,
         );
@@ -1088,6 +1274,45 @@ void main() {
             await File(p.join(project.path, 'wayfinder.lock')).exists(),
             isFalse,
           );
+        },
+      );
+
+      test('progress spans bundles and stops at the first failure', () async {
+        await configure([...paths, 'unconfigured']);
+        knowledge.onIndex = (bundle, notify) async {
+          if (bundle.path == paths.last) {
+            throw const WayfinderException('index-busy', 'busy');
+          }
+        };
+        final result = await _index(client, 'project');
+        expect(result.isError, isTrue);
+        expect(
+          (result.content.single as TextContent).text,
+          '${paths.last}: busy',
+        );
+        expect(knowledge.calls, hasLength(2));
+        expect(serverTransport.messages('project'), [
+          'Bundle 1 started',
+          'Bundle 1 succeeded current=false embedded=3 written=3 removed=0',
+          'Bundle 2 started',
+          'Bundle 2 failed index-busy',
+        ]);
+        expect(serverTransport.events, hasLength(4));
+      });
+
+      test(
+        'a timed-out send cannot restart progress on later bundles',
+        () async {
+          final blocked = Completer<void>();
+          serverTransport.beforeProgress = () => blocked.future;
+          final result = await _index(
+            client,
+            'slow',
+          ).timeout(const Duration(seconds: 5));
+          expect(_payload(result)['bundles'], hasLength(2));
+          blocked.complete();
+          await Future<void>.delayed(Duration.zero);
+          expect(serverTransport.messages('slow'), ['Bundle 1 started']);
         },
       );
 
@@ -1402,6 +1627,41 @@ Map<String, Object?> _payload(CallToolResult result) =>
       jsonDecode((result.content.single as TextContent).text) as Map,
     );
 
+Future<CallToolResult> _index(McpClient client, Object token) => client.request(
+  JsonRpcCallToolRequest(
+    id: -1,
+    params: const CallToolRequest(name: 'index').toJson(),
+    meta: {'progressToken': token},
+  ),
+  CallToolResult.fromJson,
+);
+
+class _ProgressTransport extends IOStreamTransport {
+  _ProgressTransport({required super.stream, required super.sink});
+
+  final events = <ProgressNotification>[];
+  Future<void> Function()? beforeProgress;
+
+  List<String?> messages(Object token) {
+    final matching = events.where((event) => event.progressToken == token);
+    expect(matching.map((event) => event.progress), [
+      for (var i = 1; i <= matching.length; i++) i,
+    ]);
+    expect(matching.map((event) => event.total), everyElement(isNull));
+    return matching.map((event) => event.message).toList();
+  }
+
+  @override
+  Future<void> send(JsonRpcMessage message, {int? relatedRequestId}) async {
+    if (message is JsonRpcNotification &&
+        message.method == 'notifications/progress') {
+      events.add(ProgressNotification.fromJson(message.params!));
+      await beforeProgress?.call();
+    }
+    await super.send(message, relatedRequestId: relatedRequestId);
+  }
+}
+
 class _Knowledge extends WayfinderKnowledgeStore {
   _Knowledge()
     : super(
@@ -1412,6 +1672,8 @@ class _Knowledge extends WayfinderKnowledgeStore {
   final indexStarted = Completer<void>();
   Completer<void>? finishIndex;
   bool indexFinished = false;
+  bool current = false;
+  Future<void> Function(ProjectBundle, void Function(IndexProgress)?)? onIndex;
   bool failSearch = false;
   bool disposed = false;
 
@@ -1474,15 +1736,17 @@ class _Knowledge extends WayfinderKnowledgeStore {
   }) async {
     calls.add('index:${bundle.root}');
     if (!indexStarted.isCompleted) indexStarted.complete();
+    if (onIndex != null) await onIndex!(bundle, onProgress);
     await finishIndex?.future;
     indexFinished = true;
     return WayfinderIndexResult(
       bundle: bundle.root,
       index: 'fixture-index',
       warnings: warnings,
-      embeddedChunks: 3,
+      current: current,
+      embeddedChunks: current ? 0 : 3,
       removedChunks: 0,
-      writtenChunks: 3,
+      writtenChunks: current ? 0 : 3,
       elapsedMs: 0,
     );
   }

@@ -124,6 +124,7 @@ class WayfinderMcpServer {
       ),
     );
     final active = <Future<CallToolResult>>{};
+    final progressTokens = <Object>{};
     var closing = false;
     Future<CallToolResult> track(Future<CallToolResult> Function() action) {
       if (closing) return Future.value(_error('Wayfinder is shutting down.'));
@@ -190,10 +191,23 @@ class WayfinderMcpServer {
         openWorldHint: false,
       ),
       callback: (arguments, extra) => call(() async {
-        await verifyModelOverride();
-        return forBundles(
-          (bundle) async => (await _knowledge.index(bundle)).toJson(),
-        );
+        final token = extra.meta?['progressToken'];
+        final observe =
+            (token is String || token is int) && progressTokens.add(token!);
+        try {
+          await verifyModelOverride();
+          if (!observe) {
+            return await forBundles(
+              (bundle) async => (await _knowledge.index(bundle)).toJson(),
+            );
+          }
+          final progress = _IndexProgress(extra, () => closing);
+          return await forBundles(
+            (bundle) => progress.index(_knowledge, bundle),
+          );
+        } finally {
+          if (observe) progressTokens.remove(token);
+        }
       }, indexing: true),
     );
     server.registerAckTool(
@@ -372,6 +386,96 @@ class WayfinderMcpServer {
           .ignore();
     }
     return cancellation;
+  }
+}
+
+/// One request, including all its bundles. Never wait for the transport
+/// inside the store's writer lock. Keep only the latest unsent observation.
+final class _IndexProgress {
+  _IndexProgress(this._extra, this._closing);
+
+  final RequestHandlerExtra _extra;
+  final bool Function() _closing;
+  int _bundle = 0;
+  double _sequence = 0;
+  bool _disabled = false;
+  Future<void>? _sending;
+  String? _pending;
+
+  bool get _stopped => _disabled || _closing() || _extra.signal.aborted;
+
+  Future<Map<String, Object?>> index(
+    WayfinderKnowledgeStore store,
+    ProjectBundle bundle,
+  ) async {
+    _bundle++;
+    _offer('started');
+    final WayfinderIndexResult result;
+    try {
+      result = await store.index(
+        bundle,
+        onProgress: (event) {
+          _offer(
+            event.phase == IndexPhase.embedding
+                ? 'embedding ${event.completed}/${event.total}'
+                : event.phase.name,
+          );
+        },
+      );
+    } catch (error) {
+      await _finish(switch (error) {
+        WayfinderException(code: 'cancelled') => 'cancelled',
+        WayfinderException(code: 'index-busy') => 'failed index-busy',
+        WayfinderException(code: 'bundle-changed') => 'failed bundle-changed',
+        _ => 'failed',
+      });
+      rethrow;
+    }
+    await _finish(
+      'succeeded current=${result.current} embedded=${result.embeddedChunks} '
+      'written=${result.writtenChunks} removed=${result.removedChunks}',
+    );
+    return result.toJson();
+  }
+
+  void _offer(String label) {
+    if (_stopped) return;
+    final message = 'Bundle $_bundle $label';
+    if (_sending == null) {
+      _sending = Future.microtask(() => _send(message));
+    } else {
+      _pending = message;
+    }
+  }
+
+  Future<void> _send(String? message) async {
+    try {
+      while (message != null && !_stopped) {
+        await _extra.sendProgress(++_sequence, message: message);
+        message = _pending;
+        _pending = null;
+      }
+    } catch (_) {
+      // Progress delivery is optional and cannot change an index outcome.
+      _disabled = true;
+    } finally {
+      _pending = null;
+      _sending = null;
+    }
+  }
+
+  Future<void> _finish(String outcome) async {
+    if (_stopped) return;
+    _offer(outcome);
+    // Bound the whole drain, including any earlier send. A send already
+    // handed to the transport cannot be recalled.
+    await _sending?.timeout(
+      const Duration(milliseconds: 250),
+      onTimeout: () {
+        _disabled = true;
+        _pending = null;
+      },
+    );
   }
 }
 
