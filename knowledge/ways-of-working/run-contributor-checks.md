@@ -99,7 +99,19 @@ full core lock stress on Dart 3.11.0 and stable. The stable-only
 The retrieval job keeps retrieval quality, relocated bundles and installer
 verification. A [manual CI run](release-wayfinder.md#native-distribution)
 repeats native retrieval on Linux x64, adds macOS ARM64 and Windows x64 source
-and native tests, and checks all three archives together. Publication remains paused.
+and native tests, and checks all three archives together. Once the model is
+ready, the manual run builds and tests the relocated CLI and MCP server even
+if a source test fails. After the knowledge cases pass, it runs the memory,
+Drift and comparison benchmarks independently. A failed check still blocks
+archive verification. Publication remains paused.
+
+Select **diagnostics** on the manual run to compare native runtimes. On Windows,
+if source inference fails, the log compares device counts in Dart's native asset
+and the package cache, then repeats one query with the CPU module isolated.
+Linux and macOS include `okf-vectors.json` and `okf-single.json` in the retrieval
+artifacts. They record the synthetic fixture's document and query vectors at
+the default thread count and one thread. Match the model and input hashes
+before comparing vectors. The regular benchmark judges the default run.
 [Ration hosted runners](ration-hosted-runners.md) says which runner each job uses.
 
 Portable knowledge contracts and native loader regression tests now run in the

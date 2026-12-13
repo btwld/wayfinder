@@ -409,6 +409,29 @@ class WorkflowContractTest(unittest.TestCase):
         self.assertLess(archives.index('python3 tool/ci/verify-distribution.py build/distribution'),
                         archives.index('name: wayfinder-distribution'))
 
+    def test_manual_native_checks_keep_independent_results_and_block_archives(self):
+        ci = (ROOT / '.github/workflows/ci.yml').read_text(encoding='utf-8')
+        native = _job_section(ci, 'native-retrieval:')
+        self.assertNotIn('continue-on-error', native)
+        steps = native.split('\n      - ')[1:]
+
+        def step(command):
+            (match,) = (item for item in steps if command in item)
+            return match
+
+        manual = "success() || (!cancelled() && github.event_name == 'workflow_dispatch'"
+        self.assertIn('id: model', step('dart run tool/prepare_model.dart'))
+        build = step('dart run tool/build_wayfinder.dart')
+        self.assertIn('id: bundle', build)
+        self.assertIn(f"{manual} && steps.model.outcome == 'success')", build)
+        for command in ('python tool/verify_wayfinder.py', 'python tool/verify_wayfinder_mcp.py'):
+            self.assertIn("!cancelled() && steps.bundle.outcome == 'success'", step(command))
+        self.assertIn('id: knowledge-cases', step('dart run tool/evaluate_knowledge_cases.dart'))
+        for command in ('--stores=drift', 'dart run tool/benchmark_retrieval.dart'):
+            self.assertIn(f"{manual} && steps.knowledge-cases.outcome == 'success')", step(command))
+        for command in ('python tool/package_wayfinder.py', 'name: wayfinder-native-'):
+            self.assertIn("if: matrix.sdk == 'stable'\n", step(command))
+
     def test_windows_module_lookup_uses_only_the_resolved_release(self):
         with tempfile.TemporaryDirectory() as temp:
             root = Path(temp)
@@ -453,13 +476,30 @@ class WorkflowContractTest(unittest.TestCase):
         for step in native.split('\n      - ')[1:]:
             jit = any(command in step for command in (
                 'dart test --concurrency=2 --tags native',
+                'run: dart run ../../tool/ci/check_llama_runtime.dart',
                 'dart test\n        working-directory: packages/wayfinder_cli',
                 'dart run tool/evaluate_knowledge_cases.dart',
                 'dart run tool/evaluate_okf_retrieval.dart',
                 'dart run tool/benchmark_retrieval.dart',
             ))
             self.assertEqual(setting in step, jit, step)
-        self.assertEqual(native.count(setting), 6)
+        self.assertEqual(native.count(setting), 7)
+
+    def test_diagnostics_are_opt_in_and_limited_to_their_platforms(self):
+        ci = (ROOT / '.github/workflows/ci.yml').read_text(encoding='utf-8')
+        self.assertIn('diagnostics:', ci)
+        self.assertIn('type: boolean\n        default: false', ci)
+        native = _job_section(ci, 'native-retrieval:')
+        self.assertEqual(native.count('check_llama_runtime.dart'), 2)
+        self.assertEqual(native.count('export_okf_vectors.dart'), 2)
+        for step in native.split('\n      - ')[1:]:
+            if 'check_llama_runtime.dart' in step:
+                self.assertIn("failure() && inputs.diagnostics && runner.os == 'Windows'", step)
+                self.assertIn("steps.source.outcome == 'failure'", step)
+            if 'export_okf_vectors.dart' in step:
+                self.assertIn("inputs.diagnostics && runner.os != 'Windows'", step)
+                self.assertIn('--single-thread', step)
+                self.assertNotIn('--update-baseline', step)
 
     def test_native_verifier_uses_extension_capable_python(self):
         ci = (ROOT / '.github/workflows/ci.yml').read_text(encoding='utf-8')

@@ -3,6 +3,11 @@ name: CI
 on:
   # Verify all three native bundles for a commit that passed push/main CI.
   workflow_dispatch:
+    inputs:
+      diagnostics:
+        description: Compare synthetic vectors and diagnose Windows loader failures
+        type: boolean
+        default: false
   push:
     branches: [main]
   pull_request:
@@ -142,7 +147,7 @@ jobs:
       - run: dart test
         working-directory: packages/wayfinder_cli
       - if: matrix.sdk == 'stable'
-        run: dart format --output=none --set-exit-if-changed tool/build_wayfinder.dart tool/generate_published_schemas.dart
+        run: dart format --output=none --set-exit-if-changed tool/build_wayfinder.dart tool/generate_published_schemas.dart tool/ci
       - if: matrix.os == 'ubuntu-latest' && matrix.sdk == 'stable'
         run: dart run tool/generate_published_schemas.dart --check
       - if: matrix.os == 'ubuntu-latest' && matrix.sdk == 'stable'
@@ -273,7 +278,8 @@ jobs:
         run: dart test --concurrency=2
       - if: runner.os != 'Linux'
         run: dart test --concurrency=2 --exclude-tags native
-      - run: dart run tool/prepare_model.dart
+      - id: model
+        run: dart run tool/prepare_model.dart
       # Windows JIT looks under the checkout, but the hook stores its
       # verified DLLs under the resolved package in the pub cache. Keep the
       # override out of the relocated bundle and installer checks.
@@ -282,23 +288,46 @@ jobs:
         working-directory: .
         run: python tool/ci/llamadart-native-cache.py --windows-modules
       # The explicit requirement flag makes missing inference prerequisites fail.
-      - run: dart test --concurrency=2 --tags native
+      - id: source
+        run: dart test --concurrency=2 --tags native
         env:
           WAYFINDER_REQUIRE_NATIVE: "1"
           LLAMADART_BACKEND_MODULE_DIR: ${{ steps.windows-llama.outputs.modules }}
+      - name: Compare Windows source registries on a failed load
+        if: failure() && inputs.diagnostics && runner.os == 'Windows' && steps.source.outcome == 'failure'
+        env:
+          LLAMADART_BACKEND_MODULE_DIR: ${{ steps.windows-llama.outputs.modules }}
+        run: dart run ../../tool/ci/check_llama_runtime.dart
+      - name: Try the same CPU module without a second ggml registry
+        if: failure() && inputs.diagnostics && runner.os == 'Windows' && steps.source.outcome == 'failure'
+        env:
+          MODULES: ${{ steps.windows-llama.outputs.modules }}
+        shell: pwsh
+        run: |
+          $dir = New-Item -ItemType Directory -Path (Join-Path $env:RUNNER_TEMP 'cpu-only')
+          Copy-Item "$env:MODULES/llama.dll", "$env:MODULES/ggml-cpu*.dll" -Destination $dir
+          $env:LLAMADART_BACKEND_MODULE_DIR = $dir.FullName
+          dart run ../../tool/ci/check_llama_runtime.dart
       - run: dart test
         working-directory: packages/wayfinder_cli
         env:
           LLAMADART_BACKEND_MODULE_DIR: ${{ steps.windows-llama.outputs.modules }}
-      - run: dart run tool/build_wayfinder.dart --offline
+      # On a manual run, test the relocated bundle even if Dart source
+      # execution failed. Each failure still fails the job and blocks archives.
+      - id: bundle
+        if: success() || (!cancelled() && github.event_name == 'workflow_dispatch' && steps.model.outcome == 'success')
+        run: dart run tool/build_wayfinder.dart --offline
         working-directory: .
       - run: python tool/verify_wayfinder.py build/wayfinder/bundle --output="$RUNNER_TEMP/wayfinder-native.json"
+        if: ${{ !cancelled() && steps.bundle.outcome == 'success' }}
         shell: bash
         working-directory: .
       - run: python tool/verify_wayfinder_mcp.py build/wayfinder/bundle --output="$RUNNER_TEMP/wayfinder-mcp.json"
+        if: ${{ !cancelled() && steps.bundle.outcome == 'success' }}
         shell: bash
         working-directory: .
-      - run: dart run tool/evaluate_knowledge_cases.dart "$RUNNER_TEMP/knowledge-cases.json"
+      - id: knowledge-cases
+        run: dart run tool/evaluate_knowledge_cases.dart "$RUNNER_TEMP/knowledge-cases.json"
         env:
           LLAMADART_BACKEND_MODULE_DIR: ${{ steps.windows-llama.outputs.modules }}
         shell: bash
@@ -314,6 +343,7 @@ jobs:
           --baseline=fixtures/benchmarks/okf_retrieval_baseline.json
           --output="$RUNNER_TEMP/okf-memory.json"
       - name: Gate OKF retrieval on the Drift store
+        if: success() || (!cancelled() && github.event_name == 'workflow_dispatch' && steps.knowledge-cases.outcome == 'success')
         shell: bash
         working-directory: packages/wayfinder_drift
         env:
@@ -325,6 +355,7 @@ jobs:
           --baseline=../wayfinder_embeddings/fixtures/benchmarks/okf_retrieval_baseline.json
           --output="$RUNNER_TEMP/okf-drift.json"
       - name: Gate the 160-query comparison fixture on both splits
+        if: success() || (!cancelled() && github.event_name == 'workflow_dispatch' && steps.knowledge-cases.outcome == 'success')
         env:
           LLAMADART_BACKEND_MODULE_DIR: ${{ steps.windows-llama.outputs.modules }}
         shell: bash
@@ -338,6 +369,12 @@ jobs:
               --output="$RUNNER_TEMP/comparison-$split.json" || status=1
           done
           exit "$status"
+      - name: Capture the synthetic OKF vectors at default and fixed thread counts
+        if: ${{ !cancelled() && inputs.diagnostics && runner.os != 'Windows' && steps.knowledge-cases.outcome == 'success' }}
+        shell: bash
+        run: |
+          dart run ../../tool/ci/export_okf_vectors.dart "$RUNNER_TEMP/okf-vectors.json"
+          dart run ../../tool/ci/export_okf_vectors.dart "$RUNNER_TEMP/okf-single.json" --single-thread
       - run: dart run tool/build_wayfinder_embeddings.dart --offline
       - name: Run relocated native bundle against the judged corpus
         shell: bash
@@ -396,6 +433,8 @@ jobs:
             ${{ runner.temp }}/retrieval-metrics.json
             ${{ runner.temp }}/knowledge-cases.json
             ${{ runner.temp }}/okf-memory.json
+            ${{ runner.temp }}/okf-vectors.json
+            ${{ runner.temp }}/okf-single.json
             ${{ runner.temp }}/okf-drift.json
             ${{ runner.temp }}/comparison-development.json
             ${{ runner.temp }}/comparison-test.json
