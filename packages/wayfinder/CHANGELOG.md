@@ -6,6 +6,9 @@
 - On failed adoption, retain independent edits, the OKF lock and backups
   needed for recovery. Respect later ignore negations. Generated instructions
   now target the selected bundle and describe search during a refresh.
+- Resolve paths that leave and reenter a filesystem bundle from its loaded
+  inventory. External path callbacks no longer receive these targets.
+- Skip unused link graph construction and sorting before grouped counts.
 - Fix a Windows race in Profile snapshot caching: two concurrent resolutions
   writing the same snapshot could fail with access-denied or sharing-violation
   errors when one renamed over a file the other held open. A snapshot's name

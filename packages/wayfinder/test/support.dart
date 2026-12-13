@@ -116,6 +116,40 @@ Map<String, Object?> ruleJson(
   'tests': {'valid': valid, 'invalid': invalid},
 };
 
+/// Use the same folder layout for the independent and Bitwild goldens.
+/// Each test supplies its own rules and expectations.
+Future<({Directory project, String bundle})> siblingDirectoryFixture() async {
+  final project = await copyFixture('configured-project');
+  addTearDown(() => project.delete(recursive: true));
+  final bundle = p.join(project.path, 'knowledge');
+  final template = await File(p.join(bundle, 'sample.md')).readAsString();
+  Future<void> write(String path, String content) async {
+    final file = File(p.joinAll([bundle, ...p.posix.split(path)]));
+    await file.parent.create(recursive: true);
+    await file.writeAsString(content);
+  }
+
+  // Include root and nested siblings, plus near-prefix controls.
+  for (final stem in [
+    'billing',
+    'interactions',
+    'interactions/dailies',
+    'references',
+    'references/vendor',
+    'references.vendor',
+    'references-extra',
+    'department/references',
+  ]) {
+    await write('$stem.md', template);
+    await write('$stem/note.md', template);
+  }
+  await write('asset.md', template);
+  await write('asset/original.bin', 'An asset also makes a directory visible.');
+  await write('empty.md', template);
+  await Directory(p.join(bundle, 'empty')).create();
+  return (project: project, bundle: bundle);
+}
+
 Future<Directory> copyFixture(String name) => _copyDirectory(fixture(name));
 
 Future<Directory> _copyDirectory(String path) async {

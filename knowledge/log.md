@@ -3,6 +3,7 @@
 ## 2026-12-12
 
 * **Update**: [Release Wayfinder](ways-of-working/release-wayfinder.md) Separate hosted publication from the paused three-platform distribution steps.
+* **Update**: [Resolve path targets from the loaded inventory](validation/resolve-path-targets-from-the-inventory.md) Keep relative paths that reenter a bundle inside its candidate inventory.
 * **Update**: [Adopt by plan, then apply](authoring/adopt-by-plan-then-apply.md) Preserve concurrent edits and recovery backups when an adoption fails.
 
 * **Update**: [Judge the bundle against its own checkout](ways-of-working/judge-the-bundle-against-its-own-checkout.md) Give the command that regenerates knowledge indexes before a pull request.

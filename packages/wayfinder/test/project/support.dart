@@ -35,6 +35,23 @@ Future<String> fixtureGit(String directory, List<String> arguments) async {
   return result.stdout.toString().trim();
 }
 
+/// Snapshot one initialized source per suite. Restore the bytes in fresh
+/// directories so tests can independently edit their refs, config and index.
+Future<Map<String, List<int>>> bitwildSourceFiles() async {
+  final seed = await Directory.systemTemp.createTemp('wayfinder-profile-seed-');
+  try {
+    final fixture = await bitwildProject(seed);
+    return Map.unmodifiable({
+      for (final MapEntry(:key, :value) in (await fileSnapshot(
+        fixture.source.path,
+      )).entries)
+        key: List<int>.unmodifiable(value),
+    });
+  } finally {
+    await seed.delete(recursive: true);
+  }
+}
+
 /// A Git repository holding Bitwild at tag `v2026.3`, and a project whose
 /// `knowledge/` bundle binds it, under [temp]. [sourceFiles] optionally restores
 /// a suite's immutable [fileSnapshot] of an initialized seed. Every file,

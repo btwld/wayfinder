@@ -34,63 +34,78 @@ void main() {
     });
   }
 
-  test('validateLoaded finds a path target in the loaded bundle before the '
-      'disk, so a candidate sees the files it adds', () async {
-    final project = await copyFixture('configured-project');
-    addTearDown(() => project.delete(recursive: true));
-    final bundle = fixtureBundle(project.path);
-    final selection = await selectFixture(
-      bundle,
-      configPath: p.join(project.path, 'wayfinder.json'),
-    );
-    final disk = await const OkfBundleLoader().inspect(bundle);
-    // A target with a space is a scope descriptor to okf's graph, so only
-    // the builtin's own existence check can resolve it.
-    final cited = OkfDocument.parse(
-      (await File(p.join(bundle, 'sample.md')).readAsString()).replaceFirst(
-        'status: stable',
-        'status: stable\nsources:\n  - resource: /data/new sample.json',
-      ),
-    );
-    OkfBundleLoadResult candidate({required bool withAsset}) {
-      final documents = {...disk.documents, 'cited.md': cited};
-      final assets = [...disk.assets, if (withAsset) 'data/new sample.json'];
-      return OkfBundleLoadResult(
-        rootPath: disk.rootPath,
-        bundle: OkfBundle.fromDocuments(
-          documents,
-          indexes: disk.indexes,
-          logs: disk.logs,
-          assets: assets,
-        ),
-        documents: documents,
-        indexes: disk.indexes,
-        logs: disk.logs,
-        assets: assets,
-        report: disk.report,
-      );
-    }
+  for (final target in [
+    '/data/new sample.json',
+    '../knowledge/data/new sample.json',
+    '../%6Bnowledge/data/new sample.json',
+  ]) {
+    test(
+      'validateLoaded uses only the candidate inventory for $target',
+      () async {
+        final project = await copyFixture('configured-project');
+        addTearDown(() => project.delete(recursive: true));
+        final bundle = fixtureBundle(project.path);
+        final selection = await selectFixture(
+          bundle,
+          configPath: p.join(project.path, 'wayfinder.json'),
+        );
+        final disk = await const OkfBundleLoader().inspect(bundle);
+        // A target with a space is a scope descriptor to okf's graph, so only
+        // the builtin's own existence check can resolve it.
+        final cited = OkfDocument.parse(
+          (await File(p.join(bundle, 'sample.md')).readAsString()).replaceFirst(
+            'status: stable',
+            'status: stable\nsources:\n  - resource: $target',
+          ),
+        );
+        OkfBundleLoadResult candidate({required bool withAsset}) {
+          final documents = {...disk.documents, 'cited.md': cited};
+          final assets = [
+            ...disk.assets,
+            if (withAsset) 'data/new sample.json',
+          ];
+          return OkfBundleLoadResult(
+            rootPath: disk.rootPath,
+            bundle: OkfBundle.fromDocuments(
+              documents,
+              indexes: disk.indexes,
+              logs: disk.logs,
+              assets: assets,
+            ),
+            documents: documents,
+            indexes: disk.indexes,
+            logs: disk.logs,
+            assets: assets,
+            report: disk.report,
+          );
+        }
 
-    List<String> unresolved(OkfBundleLoadResult loaded) => [
-      for (final finding
-          in validator.validateLoaded(loaded, selection).findings)
-        if (finding.id == 'bitwild-profile/source-path-unresolved')
-          finding.path,
-    ];
+        final inventoryOnly = ProfileValidator(
+          outsideBundleExists: (path) =>
+              throw StateError('Unexpected lookup of $path'),
+        );
+        List<String> unresolved(OkfBundleLoadResult loaded) => [
+          for (final finding
+              in inventoryOnly.validateLoaded(loaded, selection).findings)
+            if (finding.id == 'bitwild-profile/source-path-unresolved')
+              finding.path,
+        ];
 
-    expect(unresolved(candidate(withAsset: false)), ['cited.md']);
-    expect(unresolved(candidate(withAsset: true)), isEmpty);
-    final stale = File(p.join(bundle, 'data', 'new sample.json'));
-    await stale.parent.create(recursive: true);
-    await stale.writeAsString('{}');
-    // A deleted candidate asset must not be rescued by the old file on disk.
-    expect(unresolved(candidate(withAsset: false)), ['cited.md']);
-    await stale.delete();
-    expect(
-      File(p.join(bundle, 'data', 'new sample.json')).existsSync(),
-      isFalse,
+        expect(unresolved(candidate(withAsset: false)), ['cited.md']);
+        expect(unresolved(candidate(withAsset: true)), isEmpty);
+        final stale = File(p.join(bundle, 'data', 'new sample.json'));
+        await stale.parent.create(recursive: true);
+        await stale.writeAsString('{}');
+        // A deleted candidate asset must not be rescued by the old file on disk.
+        expect(unresolved(candidate(withAsset: false)), ['cited.md']);
+        await stale.delete();
+        expect(
+          File(p.join(bundle, 'data', 'new sample.json')).existsSync(),
+          isFalse,
+        );
+      },
     );
-  });
+  }
 
   test(
     'path targets reject malformed escapes and accept encoded literal percent',

@@ -215,6 +215,38 @@ void main() {
     expect(passing.gate, GateState.incomplete);
   });
 
+  test('only a Profile that observes links builds the graph', () async {
+    var calls = 0;
+    final validator = ProfileValidator(
+      buildGraph: (bundle) {
+        calls++;
+        return OkfGraph.fromBundle(bundle);
+      },
+    );
+    final twoRule = ProfilePackage.parse(
+      await File(
+        p.join(
+          '..',
+          '..',
+          'examples',
+          'profiles',
+          'two-rule',
+          'wayfinder-profile.json',
+        ),
+      ).readAsString(),
+    );
+    final bundle = fixtureBundle(fixture('configured-project'));
+    final result = await validator.validate(
+      bundle,
+      SelectedProfile(EffectiveProfile.compose([twoRule])),
+    );
+    expect(result.findings, isNotEmpty);
+    expect(calls, 0);
+
+    await validateFixture(fixture('configured-project'), validator: validator);
+    expect(calls, 1);
+  });
+
   test('a link-free chain passes when the graph cannot be built', () async {
     final bundle = fixtureBundle(fixture('configured-project'));
     final result = await _graphFails.validate(

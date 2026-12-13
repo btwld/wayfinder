@@ -15,3 +15,8 @@ sources:
 # Decision
 
 Use one public path resolver for validation and retrieval, with injected inventory membership and disk lookup only outside the bundle. Candidate deletions and malformed encoded paths previously depended on graph classification or stale files on disk; strict OKF segment decoding and the loaded inventory now determine internal targets. Missing or malformed citations can gain findings/notices, and literal percent signs must be encoded as `%25`.
+
+For a filesystem bundle, normalize the decoded target against the bundle
+root before external dispatch. A path such as `../knowledge/cited.md` from
+that same `knowledge/` bundle resolves against the candidate inventory,
+even if the file on disk disagrees.
