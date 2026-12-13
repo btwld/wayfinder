@@ -345,6 +345,14 @@ void main() {
           '  - {relationship: related-to, resource: /area/engine.md}',
           '---',
           '',
+          '# Overview',
+          '',
+          '# Context',
+          '',
+          '## Details',
+          '',
+          '# Examples',
+          '',
           '# Context',
           '',
           'Derived[^s1] with an aside[^note] and [a link](old.md) to',
@@ -360,7 +368,11 @@ void main() {
       );
       await write(
         'area/old.md',
-        '---\ntype: Guide\nstatus: deprecated\n---\n\n## Context\n',
+        '---\ntype: Guide\nstatus: deprecated\n---\n\n'
+            '## Context\n\n'
+            '> # Context\n\n'
+            '- # Context\n\n'
+            '```markdown\n# Context\n```\n',
       );
       await write('references/spec.md', '---\ntype: Guide\n---\n\n# Context\n');
     });
@@ -371,6 +383,9 @@ void main() {
       final engine = concept(facts, 'area/engine.md');
       expect(engine['status'], 'stable');
       expect(engine['headings'], [
+        {'value': 'Overview', 'normalized': 'overview'},
+        {'value': 'Context', 'normalized': 'context'},
+        {'value': 'Examples', 'normalized': 'examples'},
         {'value': 'Context', 'normalized': 'context'},
       ]);
       expect(concept(facts, 'area/older.md')['headings'], [
