@@ -64,6 +64,34 @@ void main() {
     );
   });
 
+  test(
+    'custom bundle instructions keep project-wide MCP and target the right index',
+    () {
+      final text = KnowledgeSeeds.wayfinderInstructions(bundle: './manual/');
+      expect(text, contains('wayfinder search manual '));
+      expect(text, contains('wayfinder index manual'));
+      expect(text, contains('wayfinder setup`'));
+      expect(text, isNot(contains('--hooks')));
+      expect(text, contains('previous index'));
+      expect(
+        KnowledgeSeeds.okfLockIgnore(bundle: 'manual'),
+        'manual/.okf.lock',
+      );
+    },
+  );
+
+  test('custom bundle commands keep one literal path argument', () {
+    for (final (bundle, argument) in [
+      ('Team Notes', "'Team Notes'"),
+      ("Sam's notes", r"'Sam'\''s notes'"),
+      ('-notes', './-notes'),
+    ]) {
+      final text = KnowledgeSeeds.wayfinderInstructions(bundle: bundle);
+      expect(text, contains('wayfinder index $argument`'));
+      expect(text, contains('wayfinder search $argument "<question>"`'));
+    }
+  });
+
   test('the seeded configuration parses and names the bundle explicitly', () {
     final text = KnowledgeSeeds.configuration(
       profile: 'acme-notes',

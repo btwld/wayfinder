@@ -97,19 +97,26 @@ abstract final class KnowledgeSeeds {
   /// nor the `.mcp.json` and hooks `wayfinder setup --hooks` writes.
   static String wayfinderInstructions({String bundle = KnowledgeSeeds.bundle}) {
     final root = _bundle(bundle);
+    final path = root.startsWith('-') ? './$root' : root;
+    final argument = RegExp(r'^[a-zA-Z0-9_./-]+$').hasMatch(path)
+        ? path
+        : "'${path.replaceAll("'", r"'\''")}'";
+    final setup = root == KnowledgeSeeds.bundle
+        ? 'Run `wayfinder setup --hooks` at the Git root once per clone to register\n'
+              'the MCP server and refresh the index when Git updates the bundle.\n'
+        : 'Run `wayfinder setup` once per clone for project-wide MCP.\n'
+              'Run `wayfinder index $argument` after edits.\n';
     return '### Wayfinder\n'
         '\n'
         "Search the bundle before answering questions about the project's decisions,\n"
         'requirements, conventions, ownership or prior analysis. Use the `wayfinder` MCP\n'
-        "server's `search` tool, or `wayfinder search $root \"<question>\"` when MCP is\n"
-        'unavailable. Search never answers from a stale index: if it reports one, run\n'
-        '`index` and search again. Verify cited passages before relying on them, and run\n'
-        '`validate` before claiming the bundle conforms. The `use-wayfinder` skill has\n'
-        'the details.\n'
+        "server's `search` tool, or `wayfinder search $argument \"<question>\"` when MCP is\n"
+        'unavailable. During a refresh, search can return the previous index with\n'
+        'notices. Verify changed sources and cited passages before relying on them.\n'
+        'On a stale-index error, run `index` and search again. Run `validate` before\n'
+        'claiming the bundle conforms. See the `use-wayfinder` skill for details.\n'
         '\n'
-        'Run `wayfinder setup --hooks` once per clone: it registers the MCP server in\n'
-        '`.mcp.json` and refreshes the index after pulls, checkouts and rebases that\n'
-        'change the bundle.\n';
+        '$setup';
   }
 
   /// The `.gitignore` line for the lock file okf keeps at [bundle]'s root.
