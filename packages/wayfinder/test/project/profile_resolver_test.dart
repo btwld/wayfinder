@@ -821,6 +821,49 @@ void main() {
       },
     );
 
+    test('a sharing violation before a snapshot exists is retried', () async {
+      await configureSelfHostingProfile(source);
+      final writes = _SnapshotWrites(failures: 1, code: 32);
+      await IOOverrides.runWithIOOverrides(
+        () => WayfinderProfileResolver(dataDirectory: data).plan(source.path),
+        writes,
+      );
+      expect(writes.paths, hasLength(2));
+      expect(writes.paths.toSet(), hasLength(2));
+      final files = Directory(p.join(data.path, 'profiles', 'packages'));
+      final snapshot = (await files.list().single) as File;
+      final original = await runGit([
+        'show',
+        'HEAD:profiles/bitwild/wayfinder-profile.json',
+      ], workingDirectory: source.path);
+      expect(original.exitCode, 0);
+      expect(await snapshot.readAsBytes(), original.stdout);
+      await noMirrors();
+    });
+
+    for (final code in [32, 13]) {
+      test('persistent snapshot error $code reaches the caller', () async {
+        await configureSelfHostingProfile(source);
+        final writes = _SnapshotWrites(failures: 10, code: code);
+        await expectLater(
+          IOOverrides.runWithIOOverrides(
+            () =>
+                WayfinderProfileResolver(dataDirectory: data).plan(source.path),
+            writes,
+          ),
+          throwsA(
+            isA<PathAccessException>().having(
+              (error) => error.osError?.errorCode,
+              'code',
+              code,
+            ),
+          ),
+        );
+        expect(writes.paths, hasLength(code == 32 ? 4 : 1));
+        await noMirrors();
+      });
+    }
+
     test(
       'concurrent borrowed resolutions leave repository state unchanged',
       () async {
@@ -3081,6 +3124,31 @@ final class _LockOpens extends IOOverrides {
 
   // The inherited type lookup passes the native call a path without its
   // terminating NUL, so the real lookup runs outside the overrides instead.
+  @override
+  Future<FileSystemEntityType> fseGetType(String path, bool followLinks) => Zone
+      .root
+      .run(() => FileSystemEntity.type(path, followLinks: followLinks));
+}
+
+/// Simulate a competing writer before its snapshot is available for reread.
+final class _SnapshotWrites extends IOOverrides {
+  _SnapshotWrites({required this.failures, required this.code});
+  final int failures;
+  final int code;
+  final paths = <String>[];
+
+  @override
+  File createFile(String path) {
+    if (p.basename(p.dirname(path)) == 'packages' &&
+        p.basename(path).contains('.json.tmp-')) {
+      paths.add(path);
+      if (paths.length <= failures) {
+        throw PathAccessException(path, OSError('busy', code));
+      }
+    }
+    return super.createFile(path);
+  }
+
   @override
   Future<FileSystemEntityType> fseGetType(String path, bool followLinks) => Zone
       .root

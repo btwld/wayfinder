@@ -1,6 +1,7 @@
 import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
+import 'dart:math' show Random;
 
 import 'package:crypto/crypto.dart';
 import 'package:path/path.dart' as p;
@@ -2525,6 +2526,20 @@ final class WayfinderProfileResolver {
   /// Writes [bytes] to [file] unless it already holds them, and returns
   /// their SHA-256.
   static Future<String> _keep(File file, List<int> bytes) async {
+    for (var attempt = 0; ; attempt++) {
+      try {
+        await _saveSnapshot(file, bytes);
+        return sha256.convert(bytes).toString();
+      } on PathAccessException catch (error) {
+        // A Windows sharing violation can outlast the immediate reread.
+        // Recheck the bytes on each attempt. Never retry a project write.
+        if (error.osError?.errorCode != 32 || attempt >= 3) rethrow;
+        await Future<void>.delayed(Duration(milliseconds: 10 << attempt));
+      }
+    }
+  }
+
+  static Future<void> _saveSnapshot(File file, List<int> bytes) async {
     final current = await _readBytes(file);
     if (current == null || !_sameBytes(current, bytes)) {
       await file.parent.create(recursive: true);
@@ -2544,7 +2559,6 @@ final class WayfinderProfileResolver {
         if (now == null || !_sameBytes(now, bytes)) rethrow;
       }
     }
-    return sha256.convert(bytes).toString();
   }
 
   static Future<List<int>?> _readBytes(File file) async {
@@ -2611,9 +2625,10 @@ final class WayfinderProfileResolver {
     List<int> bytes, {
     Future<void> Function()? beforeRename,
   }) async {
-    final temp = File(
-      '${file.path}.tmp-$pid-${DateTime.now().microsecondsSinceEpoch}',
-    );
+    // Writers in the same process can start in the same clock tick.
+    final suffix = Random.secure().nextInt(1 << 32);
+    final temp = File('${file.path}.tmp-$pid-$suffix');
+    await temp.create(exclusive: true);
     try {
       await temp.writeAsBytes(bytes, flush: true);
       await beforeRename?.call();

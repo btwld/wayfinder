@@ -1,3 +1,9 @@
+# 0.5.0-beta.3
+
+- Retry short Windows sharing violations when two Profile resolutions cache
+  the same package. Recheck its bytes on each attempt. Permanent errors still
+  reach the caller. Configuration and lock writes are never retried.
+
 # 0.5.0-beta.2
 
 - Add `lookupWayfinderLiteral` for exact identifiers and whole table cells in

@@ -1,3 +1,8 @@
+# 0.6.0-beta.2
+
+- Require Wayfinder 0.5.0-beta.3 for the concurrent Profile snapshot fix.
+  Embedding behavior and stored vector formats are unchanged.
+
 # 0.6.0-beta.1
 
 - Scope embedding input hashes by encoder source and effective model.
