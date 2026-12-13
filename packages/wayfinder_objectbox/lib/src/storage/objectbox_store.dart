@@ -179,6 +179,8 @@ class ObjectBoxStore extends BaseStore {
 
   /// Searches for embeddings with the given [source] and [modelName].
   ///
+  /// Candidates with extreme vector scales are rescored using scaled cosine.
+  /// This does not recover neighbors missed by the approximate search.
   /// If fewer than [limit] hits survive the identity filter and chunk lookup,
   /// scores all embeddings for that identity exactly.
   @override
@@ -215,6 +217,9 @@ class ObjectBoxStore extends BaseStore {
               identity,
         )
         .build();
+    // HNSW selects candidates. Extreme float32 scales can underflow or
+    // overflow the native cosine, so rescore such pairs before sorting.
+    final boundedQuery = _boundedScale(queryVectorF32);
     List<SearchResult> results;
     try {
       results = query
@@ -222,7 +227,11 @@ class ObjectBoxStore extends BaseStore {
           .map(
             (scored) => _resultFromEntity(
               scored.object,
-              objectBoxCosineDistanceToSimilarity(scored.score),
+              boundedQuery &&
+                      _boundedScale(scored.object.vector) &&
+                      scored.score.isFinite
+                  ? objectBoxCosineDistanceToSimilarity(scored.score)
+                  : cosineSimilarity(queryVectorF32, scored.object.vector),
             ),
           )
           .nonNulls
@@ -274,10 +283,14 @@ class ObjectBoxStore extends BaseStore {
 
   /// Resolves an embedding written without a chunk relation.
   Chunk? _getChunkByIdSync(String chunkId) {
+    final entity = _chunkEntityById(chunkId);
+    return entity == null ? null : _chunkFromEntity(entity);
+  }
+
+  ChunkEntity? _chunkEntityById(String chunkId) {
     final query = _chunkBox.query(ChunkEntity_.chunkId.equals(chunkId)).build();
     try {
-      final entity = query.findFirst();
-      return entity == null ? null : _chunkFromEntity(entity);
+      return query.findFirst();
     } finally {
       query.close();
     }
@@ -380,20 +393,11 @@ class ObjectBoxStore extends BaseStore {
       );
     }).toList();
     _store.runInTransaction(TxMode.write, () {
-      // Batch insert chunks
-      final chunkEntities = <ChunkEntity>[];
-      for (final chunk in chunks) {
-        // Check for existing to preserve ID
-        final query = _chunkBox
-            .query(ChunkEntity_.chunkId.equals(chunk.id))
-            .build();
-        try {
-          final existing = query.findFirst();
-          chunkEntities.add(_chunkEntityFromChunk(chunk, existing?.id ?? 0));
-        } finally {
-          query.close();
-        }
-      }
+      // Preserve existing internal IDs.
+      final chunkEntities = [
+        for (final chunk in chunks)
+          _chunkEntityFromChunk(chunk, _chunkEntityById(chunk.id)?.id ?? 0),
+      ];
       final storedChunkObjectBoxIds = _chunkBox.putMany(chunkEntities);
 
       // Build chunk lookup map for relation linking using only current-batch IDs.
@@ -411,17 +415,8 @@ class ObjectBoxStore extends BaseStore {
           .where((chunkId) => !chunkMap.containsKey(chunkId))
           .toSet();
       for (final chunkId in missingChunkIds) {
-        final query = _chunkBox
-            .query(ChunkEntity_.chunkId.equals(chunkId))
-            .build();
-        try {
-          final existing = query.findFirst();
-          if (existing != null) {
-            chunkMap[chunkId] = existing;
-          }
-        } finally {
-          query.close();
-        }
+        final existing = _chunkEntityById(chunkId);
+        if (existing != null) chunkMap[chunkId] = existing;
       }
 
       for (final entity in embeddingEntities) {
@@ -531,4 +526,16 @@ Float32List _cosineVectorF32(List<double> vector, String name) {
     throw ArgumentError.value(vector, name, 'must be nonzero as float32');
   }
   return result;
+}
+
+// With a maximum component between 2^-24 and 2^24, even the product
+// of two 384-wide squared norms fits comfortably in normal float32.
+bool _boundedScale(Float32List vector) {
+  var aboveMinimum = false;
+  for (final value in vector) {
+    final magnitude = value.abs();
+    if (magnitude > (1 << 24)) return false;
+    if (magnitude >= 1 / (1 << 24)) aboveMinimum = true;
+  }
+  return aboveMinimum;
 }

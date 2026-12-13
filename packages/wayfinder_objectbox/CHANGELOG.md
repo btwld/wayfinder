@@ -1,5 +1,9 @@
 # 0.1.0-beta.1 (unreleased)
 
+- Rescore returned candidates at extreme vector scales with scaled cosine.
+  Native candidate selection remains approximate. Align the workspace
+  generator and runtime at `6.0.0-preview.6` without changing the database
+  model or published dependency ranges.
 - Move `ObjectBoxStore` and its native setup from `wayfinder_embeddings`.
   Existing databases retain their schema and open from the same directory.
 - Index vectors with 64 neighbors per node and an indexing search count of

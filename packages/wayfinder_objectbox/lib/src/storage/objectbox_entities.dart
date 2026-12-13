@@ -54,7 +54,4 @@ class ChunkEntity {
             'Chunk metadata JSON did not decode to a map. Raw value: $other',
           ),
         };
-
-  /// Updates the metadata JSON.
-  set metadata(Map<String, Object?> value) => metadataJson = jsonEncode(value);
 }
