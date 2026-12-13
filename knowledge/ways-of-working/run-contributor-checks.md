@@ -97,8 +97,9 @@ The `test` matrix analyzes workspace packages and runs model-free tests plus the
 full core lock stress on Dart 3.11.0 and stable. The stable-only
 `native-retrieval` and `native-objectbox` jobs run model and store integration.
 The retrieval job keeps retrieval quality, relocated bundles and installer
-verification. Stable Linux artifacts still belong
-to the exact tested commit, and the three-platform distribution remains paused.
+verification. A [manual CI run](release-wayfinder.md#native-distribution)
+repeats native retrieval on Linux x64, adds macOS ARM64 and Windows x64 source
+and native tests, and checks all three archives together. Publication remains paused.
 [Ration hosted runners](ration-hosted-runners.md) says which runner each job uses.
 
 Portable knowledge contracts and native loader regression tests now run in the

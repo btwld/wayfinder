@@ -120,11 +120,13 @@ relocated CLI/MCP probes, judged retrieval and POSIX installer verification.
 Native execution on Dart 3.11.0 is outside those jobs.
 
 The [CI workflow](../.github/workflows/ci.yml) is the executable matrix.
-Under the [hosted runner policy](../knowledge/ways-of-working/ration-hosted-runners.md), macOS
-and Windows source tests and native artifact verification are paused. Native
-distribution is also paused: its release contract requires Linux x64, macOS
-ARM64 and Windows x64 archives with exact-source verification. Active Linux CI
-does not satisfy those paused platform requirements. The separate
+Under the [hosted runner policy](../knowledge/ways-of-working/ration-hosted-runners.md),
+a manual CI run requires successful push/main CI for the exact commit. On
+stable Dart it adds macOS ARM64 and Windows x64 source tests, runs native
+retrieval and installer checks on both platforms and Linux x64, and verifies
+the three new archives together. Native publication remains paused.
+See [native verification](../knowledge/ways-of-working/release-wayfinder.md#native-distribution).
+The separate
 [installer-script workflow](../.github/workflows/installer-scripts.yml) checks
 PowerShell 7 and Windows PowerShell 5.1 on installer pull requests; these are
 script and architecture-detection tests, not native artifact verification. The

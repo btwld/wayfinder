@@ -106,9 +106,9 @@ For a hosted-only release, stop after step 4.
    overrides), analyze it and run `dart pub publish --dry-run`.
 4. Publish `wayfinder-v<version>` at the same checked commit and wait for CLI
    package publication.
-5. Only after native distribution resumes, dispatch **Distribute Wayfinder native release** against
-   `wayfinder-v<version>` with that successful source CI run ID, then verify
-   the public installer jobs.
+5. Only after [native distribution](#native-distribution) resumes, use the
+   checked application tag and verified three-platform inputs to publish
+   the native release, then verify the public installer jobs.
 
 ## Release preflight
 
@@ -204,15 +204,24 @@ workflow recognizes an already-published version and skips upload.
 
 # Native distribution
 
-Native distribution is currently paused under the
-[hosted runner policy](ration-hosted-runners.md). Active Linux CI
-does not provide the complete three-platform inputs required below. Resume
-the paused platform verification before attempting native publication.
+Native publication remains paused under the
+[hosted runner policy](ration-hosted-runners.md). To verify a candidate,
+wait for successful push/main CI on its commit. In Actions, open **CI** and
+select **Run workflow** on `main` while it points to that commit. The workflow
+checks push/main evidence for the dispatch SHA before starting native runners.
 
-Run **Distribute Wayfinder native release** against the checked application tag,
-with the successful source CI run ID. CI must belong to that exact commit and
-provide macOS ARM64, Linux x64 and Windows x64 bundles. Fetch tags at checkout so
-the publishing adapter can verify the application tag locally.
+Require successful `native-retrieval` jobs for Linux x64, macOS ARM64 and
+Windows x64 and a successful `verify-archives` job. Each platform tests the
+CLI and native retrieval, checks relocated CLI/MCP behavior and installs its
+new archive without Dart. The final job checks all three archives, manifests
+and checksums from that run and saves the `wayfinder-distribution` artifact.
+Record both run IDs and verify both SHAs against the prepared commit.
+
+The dispatch cannot replace push/main CI. The paused **Distribute Wayfinder
+native release** workflow still expects all three archives in the push run.
+Before enabling publication, require the successful verification run for the
+same tagged commit as well as the original push/main gate. Fetch tags at
+checkout so the publishing adapter can verify the application tag locally.
 
 The cli_pkg/Grinder entry point is `wayfinder-deploy-github`. Its adapter retains complete native libraries,
 model, licenses and checksums; cli_pkg's default executable archive is insufficient.
