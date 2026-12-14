@@ -7,14 +7,19 @@ extracted libraries there without hashing them again, so the key names the
 llamadart version and its native release exactly, and a restored cache never
 stands in for another release. Run it from the workspace after `dart pub get`;
 it appends `path=` and `key=` lines to $GITHUB_OUTPUT, or prints them.
-After a Windows x64 build, --windows-modules locates its CPU backend for
-Dart source checks. A packaged application must find its own libraries.
+After a Windows x64 build, --windows-modules copies the pinned release's
+llama.dll and CPU backend into a fresh directory under $RUNNER_TEMP for
+Dart source checks. JIT runs load their own copies of the other libraries, and
+a full directory would load a second ggml.dll whose backend registry llama.dll
+never reads. A packaged application must find its own libraries.
 """
 import json
 import os
 from pathlib import Path
 import re
+import shutil
 import sys
+import tempfile
 import urllib.parse
 import urllib.request
 
@@ -40,12 +45,25 @@ if version is None or tag is None:
                      f'from {package}')
 cache = package / '.dart_tool' / 'llamadart' / 'native_bundles'
 if sys.argv[1:] == ['--windows-modules']:
-    modules = cache / tag[1] / 'windows-x64' / 'extracted'
-    names = [path.name for path in modules.glob('*.dll') if path.is_file()]
-    for library in ('llama', 'ggml-cpu'):
-        if not any(re.fullmatch(rf'{library}(?:-[^.]+)?\.dll', name, re.I)
-                   for name in names):
-            raise SystemExit(f'Missing {library} module in {modules}')
+    extracted = cache / tag[1] / 'windows-x64' / 'extracted'
+    files = ([path for path in extracted.iterdir()
+              if path.is_file() and not path.is_symlink()]
+             if extracted.is_dir() and not extracted.is_symlink() else [])
+    selected = []
+    for library, pattern in (('llama', r'llama\.dll'),
+                             ('ggml-cpu', r'ggml-cpu(?:-[^.]+)?\.dll')):
+        found = [path for path in files
+                 if re.fullmatch(pattern, path.name, re.I)]
+        if not found:
+            raise SystemExit(f'Missing {library} module in {extracted}')
+        selected += found
+    runner_temp = os.environ.get('RUNNER_TEMP', '')
+    if not runner_temp or not Path(runner_temp).is_dir():
+        raise SystemExit('RUNNER_TEMP must name an existing directory')
+    modules = Path(tempfile.mkdtemp(prefix='llamadart-modules-',
+                                    dir=runner_temp))
+    for source in selected:
+        shutil.copyfile(source, modules / source.name)
     lines = [f'modules={modules}']
 else:
     lines = [

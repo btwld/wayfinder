@@ -1,5 +1,9 @@
 # Knowledge Log
 
+## 2026-12-14
+
+* **Update**: [Run the contributor checks](ways-of-working/run-contributor-checks.md) Isolate the Windows CPU module for source inference and collect synthetic vectors on all three platforms.
+
 ## 2026-12-13
 
 * **Update**: [Run the contributor checks](ways-of-working/run-contributor-checks.md) Collect independent source, bundle and retrieval results during manual native verification.
