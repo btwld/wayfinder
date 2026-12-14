@@ -22,8 +22,11 @@ dev_dependencies:
       url: https://github.com/btwld/lints.git
       path: packages/bitwild_analysis
       ref: v0.3.0
+  crypto: ^3.0.3
+  llamadart: any
   melos: ^7.1.1
   path: ^1.9.1
+  wayfinder_embeddings: any
 
 # Keep the ObjectBox generator and runtime on the Dart release paired with
 # the native library. Update both overrides, the installer and its manifest
