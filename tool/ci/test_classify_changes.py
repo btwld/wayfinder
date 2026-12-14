@@ -458,14 +458,49 @@ class WorkflowContractTest(unittest.TestCase):
                 if tag == 'v2':
                     (modules / 'ggml-cpu.dll').touch()
             command = [sys.executable, str(script), '--windows-modules']
-            env = dict(os.environ, GITHUB_OUTPUT='')
+            stage = root / 'runner temp'
+            stage.mkdir()
+            env = dict(os.environ, GITHUB_OUTPUT='', RUNNER_TEMP=str(stage))
             missing = subprocess.run(command, env=env, text=True, capture_output=True)
             self.assertNotEqual(missing.returncode, 0)
             self.assertIn('Missing ggml-cpu', missing.stderr)
             pinned = cache / 'v1/windows-x64/extracted'
-            (pinned / 'ggml-cpu-haswell.dll').touch()
-            self.assertEqual(subprocess.check_output(command, env=env, text=True).strip(),
-                             f'modules={pinned}')
+            for name in ('llama-common.dll', 'ggml.dll', 'ggml-base.dll',
+                         'ggml-cpu.dll', 'ggml-cpu-haswell.dll'):
+                (pinned / name).write_bytes(name.encode())
+            (pinned / 'llama.dll').write_bytes(b'llama')
+
+            def contents(folder):
+                return {path.name: path.read_bytes() for path in folder.iterdir()}
+
+            before = contents(pinned)
+            line = subprocess.check_output(command, env=env, text=True).strip()
+            self.assertTrue(line.startswith('modules='))
+            first = Path(line.removeprefix('modules='))
+            self.assertEqual(first.parent, stage)
+            self.assertEqual(contents(first), {name: before[name] for name in
+                             ('llama.dll', 'ggml-cpu.dll', 'ggml-cpu-haswell.dll')})
+            self.assertEqual(contents(pinned), before)
+
+            # A repeated run cannot pick up stale modules.
+            (pinned / 'ggml-cpu-haswell.dll').unlink()
+            output = root / 'github output'
+            env['GITHUB_OUTPUT'] = str(output)
+            self.assertEqual(subprocess.check_output(command, env=env), b'')
+            second = Path(output.read_text().strip().removeprefix('modules='))
+            self.assertNotEqual(first, second)
+            self.assertEqual(second.parent, stage)
+            self.assertEqual(sorted(contents(second)), ['ggml-cpu.dll', 'llama.dll'])
+
+            no_temp = subprocess.run(command, env=dict(env, RUNNER_TEMP=''),
+                                     text=True, capture_output=True)
+            self.assertNotEqual(no_temp.returncode, 0)
+            self.assertIn('RUNNER_TEMP', no_temp.stderr)
+            # llama-common.dll cannot substitute for the primary runtime.
+            (pinned / 'llama.dll').unlink()
+            missing = subprocess.run(command, env=env, text=True, capture_output=True)
+            self.assertNotEqual(missing.returncode, 0)
+            self.assertIn('Missing llama module', missing.stderr)
 
     def test_windows_dart_uses_pinned_modules_only_for_source_checks(self):
         ci = (ROOT / '.github/workflows/ci.yml').read_text(encoding='utf-8')
@@ -479,27 +514,28 @@ class WorkflowContractTest(unittest.TestCase):
             jit = any(command in step for command in (
                 'dart test --concurrency=2 --tags native',
                 'run: dart run ../../tool/ci/check_llama_runtime.dart',
+                'dart run ../../tool/ci/export_okf_vectors.dart',
                 'dart test\n        working-directory: packages/wayfinder_cli',
                 'dart run tool/evaluate_knowledge_cases.dart',
                 'dart run tool/evaluate_okf_retrieval.dart',
                 'dart run tool/benchmark_retrieval.dart',
             ))
             self.assertEqual(setting in step, jit, step)
-        self.assertEqual(native.count(setting), 7)
+        self.assertEqual(native.count(setting), 8)
 
     def test_diagnostics_are_opt_in_and_limited_to_their_platforms(self):
         ci = (ROOT / '.github/workflows/ci.yml').read_text(encoding='utf-8')
         self.assertIn('diagnostics:', ci)
         self.assertIn('type: boolean\n        default: false', ci)
         native = _job_section(ci, 'native-retrieval:')
-        self.assertEqual(native.count('check_llama_runtime.dart'), 2)
+        self.assertEqual(native.count('check_llama_runtime.dart'), 1)
         self.assertEqual(native.count('export_okf_vectors.dart'), 2)
         for step in native.split('\n      - ')[1:]:
             if 'check_llama_runtime.dart' in step:
                 self.assertIn("failure() && inputs.diagnostics && runner.os == 'Windows'", step)
                 self.assertIn("steps.source.outcome == 'failure'", step)
             if 'export_okf_vectors.dart' in step:
-                self.assertIn("inputs.diagnostics && runner.os != 'Windows'", step)
+                self.assertIn("inputs.diagnostics && steps.knowledge-cases.outcome == 'success'", step)
                 self.assertIn('--single-thread', step)
                 self.assertNotIn('--update-baseline', step)
 

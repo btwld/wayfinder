@@ -105,13 +105,20 @@ if a source test fails. After the knowledge cases pass, it runs the memory,
 Drift and comparison benchmarks independently. A failed check still blocks
 archive verification. Publication remains paused.
 
-Select **diagnostics** on the manual run to compare native runtimes. On Windows,
-if source inference fails, the log compares device counts in Dart's native asset
-and the package cache, then repeats one query with the CPU module isolated.
-Linux and macOS include `okf-vectors.json` and `okf-single.json` in the retrieval
-artifacts. They record the synthetic fixture's document and query vectors at
-the default thread count and one thread. Match the model and input hashes
-before comparing vectors. The regular benchmark judges the default run.
+Windows Dart source checks use a temporary directory with the pinned
+`llama.dll` and CPU backend modules. Pointing the runtime at the full package
+cache loads a second `ggml.dll`. Its CPU registration is invisible to the
+model loader. The packaged CLI and MCP server use their bundled libraries
+without the source override.
+
+Select **diagnostics** on the manual run to compare native runtimes. If Windows
+source inference fails, a fresh process logs the native loader and tries one
+query. After the knowledge cases pass, the retrieval artifacts include
+`okf-vectors.json` and `okf-single.json`. They record the synthetic fixture's
+document and query vectors at the default thread count and one thread. Match
+the model and input hashes before comparing vectors. The regular benchmark
+judges the default run.
+
 [Ration hosted runners](ration-hosted-runners.md) says which runner each job uses.
 
 Portable knowledge contracts and native loader regression tests now run in the

@@ -280,9 +280,8 @@ jobs:
         run: dart test --concurrency=2 --exclude-tags native
       - id: model
         run: dart run tool/prepare_model.dart
-      # Windows JIT looks under the checkout, but the hook stores its
-      # verified DLLs under the resolved package in the pub cache. Keep the
-      # override out of the relocated bundle and installer checks.
+      # Give Windows source checks the CPU module, leaving Dart's staged
+      # ggml.dll as the sole registry. Relocated binaries find their own DLLs.
       - id: windows-llama
         if: runner.os == 'Windows'
         working-directory: .
@@ -293,21 +292,11 @@ jobs:
         env:
           WAYFINDER_REQUIRE_NATIVE: "1"
           LLAMADART_BACKEND_MODULE_DIR: ${{ steps.windows-llama.outputs.modules }}
-      - name: Compare Windows source registries on a failed load
+      - name: Trace Windows source inference on a failed load
         if: failure() && inputs.diagnostics && runner.os == 'Windows' && steps.source.outcome == 'failure'
         env:
           LLAMADART_BACKEND_MODULE_DIR: ${{ steps.windows-llama.outputs.modules }}
         run: dart run ../../tool/ci/check_llama_runtime.dart
-      - name: Try the same CPU module without a second ggml registry
-        if: failure() && inputs.diagnostics && runner.os == 'Windows' && steps.source.outcome == 'failure'
-        env:
-          MODULES: ${{ steps.windows-llama.outputs.modules }}
-        shell: pwsh
-        run: |
-          $dir = New-Item -ItemType Directory -Path (Join-Path $env:RUNNER_TEMP 'cpu-only')
-          Copy-Item "$env:MODULES/llama.dll", "$env:MODULES/ggml-cpu*.dll" -Destination $dir
-          $env:LLAMADART_BACKEND_MODULE_DIR = $dir.FullName
-          dart run ../../tool/ci/check_llama_runtime.dart
       - run: dart test
         working-directory: packages/wayfinder_cli
         env:
@@ -392,7 +381,9 @@ jobs:
             --baseline-metrics="$GITHUB_WORKSPACE/packages/wayfinder_embeddings/fixtures/benchmarks/dense_metrics_baseline.json" \
             --metrics-output="$RUNNER_TEMP/retrieval-metrics.json"
       - name: Capture the synthetic OKF vectors at default and fixed thread counts
-        if: ${{ !cancelled() && inputs.diagnostics && runner.os != 'Windows' && steps.knowledge-cases.outcome == 'success' }}
+        if: ${{ !cancelled() && inputs.diagnostics && steps.knowledge-cases.outcome == 'success' }}
+        env:
+          LLAMADART_BACKEND_MODULE_DIR: ${{ steps.windows-llama.outputs.modules }}
         shell: bash
         run: |
           dart run ../../tool/ci/export_okf_vectors.dart "$RUNNER_TEMP/okf-vectors.json"
