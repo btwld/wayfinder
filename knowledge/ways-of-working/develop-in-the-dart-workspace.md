@@ -45,7 +45,7 @@ corpus. Its tools and tests replay the Dart chunks and compare against that
 baseline without rewriting it; see its [fixtures README](../../packages/wayfinder_embeddings/fixtures/README.md).
 
 For native semantic retrieval, `dart run melos run wayfinder_embeddings:prepare` stages the pinned
-25.28 MB model. `dart run melos run wayfinder_embeddings:build` creates a
+46.22 MB Arctic XS F16 model. `dart run melos run wayfinder_embeddings:build` creates a
 CLI bundle containing the model and native libraries. The model choice is
 recorded in [Embed with a verified local model](../retrieval/embed-with-a-local-model.md). `wayfinder validate` provides
 bundle validation; search examples and evaluation commands live in the

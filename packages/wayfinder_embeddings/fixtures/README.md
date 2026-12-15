@@ -101,7 +101,9 @@ as current accuracy on a different corpus, chunk policy, or model.
 `embedding_comparison_baseline.json` holds the 160-query fixture's raw and
 context recall@3, recall@10 and MRR per split, and
 `okf_retrieval_baseline.json` the OKF fixture's recall and MRR per split and
-run, both recorded with the memory store on Linux x64. `--baseline` fails a
+run. The numerical floors come from the original Q8_0 memory runs on Linux
+x64. Both files now require the F16 model identity. The model change keeps
+every score threshold and query hash unchanged. `--baseline` fails a
 run whose value falls below its baseline by any amount, so losing a single
 question fails the gate. It also fails on a run or metric missing from either
 side and on a different model or query file. Every OKF `findSimilar/*` run must

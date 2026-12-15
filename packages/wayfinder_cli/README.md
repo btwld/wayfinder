@@ -100,7 +100,7 @@ dart run tool/build_wayfinder.dart --offline
 ```
 
 The build creates `build/wayfinder/bundle/bin/wayfinder` with native libraries and
-the pinned 25.28 MB Arctic XS model. Distribute the whole `bundle/` directory.
+the pinned 46.22 MB Arctic XS F16 model. Distribute the whole `bundle/` directory.
 Model size is only part of the installation size. `--offline` requires staged
 or cached model weights; native build hooks have their own cache.
 
@@ -184,6 +184,12 @@ with, `llamadart-native` v0.7.0-2 through llamadart 0.15. Its vectors differ
 slightly from earlier runtimes', so an index from an earlier configuration is
 not read, and `wayfinder index <bundle>` builds it once.
 
+When upgrading from Arctic XS Q8_0, install the F16 bundle or repeat the
+[source preparation](#source-development-and-packaging). Update any model
+override to point to F16. Run `wayfinder index <bundle>` once per bundle.
+Wayfinder keeps the previous index separate and never mixes the two models'
+vectors.
+
 Native first-use initialization remains variable. Reusing document vectors
 does not remove model startup or the first query's inference cost; later
 launches are faster.
@@ -233,7 +239,7 @@ current. Without it, the command uses the first model it finds in the
 installed bundle's `models/`, in `models/` under the current directory, in
 the `wayfinder_embeddings` package during source development, and then the
 model an application installed with `EmbeddingModelCache` in the data
-directory (`models/arctic-embed-xs-q8_0/embedding.gguf`, under
+directory (`models/arctic-embed-xs-f16/embedding.gguf`, under
 `WAYFINDER_DATA_DIR` when it is set). It uses that cached copy only when its
 size and SHA-256 match the pinned model. When it finds none, the failure
 lists each location it searched, in order, and what puts a model there; a

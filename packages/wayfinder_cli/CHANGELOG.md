@@ -1,3 +1,8 @@
+# Unreleased
+
+- Bundle Arctic Embed XS F16 for local retrieval. Update model overrides and
+  run `wayfinder index <bundle>` once per bundle after upgrading from Q8_0.
+
 # 0.5.0-beta.2
 
 - Add `wayfinder lookup` for whole identifiers and `lookup --cell` for exact

@@ -14,6 +14,39 @@ import '../tool/src/knowledge_case_evaluation.dart';
 void main() {
   final model = defaultEmbeddingModelFile();
   test(
+    'the handoff query ranks ownership above triage without context',
+    () async {
+      const fixture = 'fixtures/okf_retrieval';
+      final data =
+          jsonDecode(await File('$fixture/queries.json').readAsString())
+              as Map<String, Object?>;
+      final row = (data['queries']! as List)
+          .cast<Map<String, Object?>>()
+          .singleWhere((row) => row['id'] == 'handoff');
+      final snapshot = await KnowledgeSnapshot.load(
+        '$fixture/bundle',
+        bundleId: 'handoff',
+      );
+      String body(String path) => snapshot.chunks
+          .singleWhere((chunk) => chunk.sourcePath == path)
+          .content;
+
+      final embedder = await LlamaEmbedder.open(modelFile: model);
+      addTearDown(embedder.dispose);
+      final query = await embedder.generateQueryVector(row['query']! as String);
+      final [ownership, triage] = await embedder.generateEmbeddings([
+        body('guidance/ownership.md'),
+        body('guidance/triage.md'),
+      ]);
+      expect(
+        cosineSimilarity(query, ownership),
+        greaterThan(cosineSimilarity(query, triage)),
+      );
+    },
+    skip: Platform.environment['WAYFINDER_REQUIRE_NATIVE'] != '1',
+    timeout: const Timeout(Duration(minutes: 3)),
+  );
+  test(
     'strict oversized recovery embeds losslessly and retrieves saved lines',
     () async {
       final embedder = await LlamaEmbedder.open(
