@@ -63,27 +63,27 @@ void main() {
         .having((error) => error.message, 'message', message),
   );
 
-  test('targets the pinned Arctic Embed XS Q8_0 model in the data '
+  test('targets the pinned Arctic Embed XS F16 model in the data '
       'directory', () {
     final cache = EmbeddingModelCache(dataDirectory: root);
     final target = cache.target;
     expect(target.spec, same(localEmbeddingModel));
-    expect(target.bytes, 25279840);
+    expect(target.bytes, 46221024);
     expect(
       target.sha256,
-      'a2fe17db11616959ab2235a7727bc7d080becfe77b6ab16671b25866da8ea582',
+      'ce8bcc33af39387908b2d6693f095fa1ff23e3d096d110e7dddad6489d7c6125',
     );
     expect(
       target.source,
       Uri.parse(
         'https://huggingface.co/mradermacher/snowflake-arctic-embed-xs-GGUF/'
         'resolve/143419f28857ed7f3b1afd13713f3b3955231338/'
-        'snowflake-arctic-embed-xs.Q8_0.gguf',
+        'snowflake-arctic-embed-xs.f16.gguf',
       ),
     );
     expect(
       cache.directory.path,
-      p.join(root.path, 'models', 'arctic-embed-xs-q8_0'),
+      p.join(root.path, 'models', 'arctic-embed-xs-f16'),
     );
     expect(target.file.path, p.join(cache.directory.path, 'embedding.gguf'));
     expect(cache.directory.existsSync(), isFalse);
@@ -92,7 +92,7 @@ void main() {
       p.join(
         WayfinderDataDirectory.resolve().path,
         'models',
-        'arctic-embed-xs-q8_0',
+        'arctic-embed-xs-f16',
       ),
     );
   });

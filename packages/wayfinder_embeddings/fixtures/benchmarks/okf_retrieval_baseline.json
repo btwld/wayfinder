@@ -1,5 +1,5 @@
 {
-  "model": "arctic-embed-xs-q8_0:637e90cf766042919dfdd9c70a74570bf02d6d092804dca0ab7cd938bafe43ec",
+  "model": "arctic-embed-xs-f16:743fcd7f0124470bdc0c895fa158740da81b42872084951dfb7abf1c8a377905",
   "querySha256": "6fba46a54f2114175932bbe86796ab28054543ec99da83ded79dbe55f11d2ec3",
   "development": {
     "knowledge/body": {

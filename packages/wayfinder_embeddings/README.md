@@ -317,8 +317,11 @@ and model identity are unchanged.
 Benchmark inputs and recorded results live in [`fixtures/`](fixtures/README.md).
 Alternative model weights stay in benchmark tooling:
 `tool/prepare_benchmark_models.dart --output=DIR` downloads each one straight
-into `DIR/<model-id>/`, never into the Wayfinder data directory. The
-application model remains Arctic XS Q8_0.
+into `DIR/<model-id>/`, never into the Wayfinder data directory.
+The application uses Arctic XS F16. To benchmark the previous Q8_0 model,
+pass both `--model=arctic-embed-xs-q8_0` and
+`--model-file=DIR/arctic-embed-xs-q8_0/embedding.gguf` to
+`tool/benchmark_retrieval.dart`. Omit the F16 baseline for this comparison.
 
 ## Write a storage driver
 
@@ -516,12 +519,16 @@ retrieval benchmark retains its recorded queries and metrics.
 ## Local model and builds
 
 The package depends on `llamadart` `>=0.15.6 <0.16.0` and pins Arctic Embed XS
-Q8_0: a 25,279,840-byte GGUF producing 384-dimensional vectors. llamadart
+F16. The 46,221,024-byte GGUF produces 384-dimensional vectors. llamadart
 0.15.6 runs llama.cpp from `leehack/llamadart-native` v0.7.0-2. The embedder
 loads the model with `LlamaEngine.load` on the CPU only, with a 512-token
 context, batch and micro-batch, and up to four threads, one fewer than the
 machine's processors. Development and CLI builds
 need Dart 3.11.0+, the minimum every package in the workspace declares.
+
+When upgrading from Q8_0, run `dart run tool/prepare_model.dart` again.
+Replace any explicit model override with the verified F16 file. Rebuild each
+index once. The model identity keeps Q8_0 and F16 vectors separate.
 
 Another llama.cpp build can give the same model slightly different vectors.
 `wayfinderLlamaCppRuntime` names the `llamadart-native` release Wayfinder
@@ -555,12 +562,14 @@ immutable revision, into the cache's default directory in the Wayfinder data
 directory, and verifies its size and SHA-256. It then stages a verified copy as
 `models/embedding.gguf` with a manifest, the spec's `toMap()`: its `id`,
 `displayName`, source, size, SHA-256, preprocessing and license. Weights stay
-out of Git. A model that an earlier release downloaded into llamadart's shared
-cache is copied from there and remains in that cache. From this package, add
-`--offline` to
-`dart run tool/prepare_model.dart` or `dart run tool/build_wayfinder_embeddings.dart` to
-require an already staged or cached model. Native build hooks may still need
-their own runtime cache; `--offline` controls model acquisition only.
+out of Git. Preparation can also copy the verified F16 file from llamadart's
+shared cache. It leaves the cached file in place.
+
+From this package, add `--offline` to `dart run tool/prepare_model.dart` or
+`dart run tool/build_wayfinder_embeddings.dart` to prevent model downloads.
+You must already have the pinned F16 file staged or cached. If you have only
+Q8_0, run `dart run tool/prepare_model.dart` online once. Native build hooks
+may still need their own runtime cache.
 
 To compare a cold download with verified offline reuse, run
 `dart run tool/benchmark_model_preparation.dart OUTPUT_JSON` from this
@@ -620,7 +629,7 @@ one copy. Runtime inference never downloads weights.
 An application that embeds this package, rather than shipping a Wayfinder
 bundle, obtains the model through `package:wayfinder_embeddings/model_cache.dart`.
 `EmbeddingModelCache` keeps the pinned model in one directory:
-`models/arctic-embed-xs-q8_0/` in the data directory you pass as
+`models/arctic-embed-xs-f16/` in the data directory you pass as
 `dataDirectory:`, by default the Wayfinder data directory
 (`WayfinderDataDirectory.resolve()`, so `WAYFINDER_DATA_DIR` moves it, beside
 the CLI's indexes and Profiles). `EmbeddingModelCache.inDirectory` uses a
@@ -630,7 +639,7 @@ cache directory too.
 
 - `target` describes the download to show before asking: the model's name
   for a person (`target.spec.displayName`, `Snowflake Arctic Embed XS`), the
-  source URL, the 25,279,840 bytes, the SHA-256 and the destination file.
+  source URL, the 46,221,024 bytes, the SHA-256 and the destination file.
 - `locate()` is offline. It reads files only and returns the verified cached
   model, or the first verified file in `alsoCheck` (for example the
   `models/embedding.gguf` of an installed Wayfinder bundle), or null.

@@ -125,18 +125,18 @@ final class EmbeddingModelMismatchException extends FormatException {
   EmbeddingModelRemedy get remedy => EmbeddingModelRemedy.provideModel;
 }
 
-/// Arctic Embed XS Q8_0, using CLS pooling and normalized retrieval vectors.
+/// Arctic Embed XS F16, using CLS pooling and normalized retrieval vectors.
 ///
 /// The GGUF is a community conversion of Snowflake's Apache-2.0 model.
 const localEmbeddingModel = EmbeddingModelSpec(
-  id: 'arctic-embed-xs-q8_0',
+  id: 'arctic-embed-xs-f16',
   displayName: 'Snowflake Arctic Embed XS',
   url:
       'https://huggingface.co/mradermacher/snowflake-arctic-embed-xs-GGUF/'
       'resolve/143419f28857ed7f3b1afd13713f3b3955231338/'
-      'snowflake-arctic-embed-xs.Q8_0.gguf',
-  sha256: 'a2fe17db11616959ab2235a7727bc7d080becfe77b6ab16671b25866da8ea582',
-  bytes: 25279840,
+      'snowflake-arctic-embed-xs.f16.gguf',
+  sha256: 'ce8bcc33af39387908b2d6693f095fa1ff23e3d096d110e7dddad6489d7c6125',
+  bytes: 46221024,
   dimensions: 384,
   maxTokens: 512,
   queryPrefix: 'Represent this sentence for searching relevant passages: ',

@@ -2,6 +2,7 @@
 
 ## 2026-12-14
 
+* **Update**: [Embed with a verified local model](retrieval/embed-with-a-local-model.md) Use Arctic XS F16 for incident handoff retrieval and update the [workspace preparation instructions](ways-of-working/develop-in-the-dart-workspace.md).
 * **Update**: [Run the contributor checks](ways-of-working/run-contributor-checks.md) Isolate the Windows CPU module for source inference and collect synthetic vectors on all three platforms.
 
 ## 2026-12-13

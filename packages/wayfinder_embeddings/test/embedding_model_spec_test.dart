@@ -30,11 +30,11 @@ void main() {
   test('the built-in model has a name for a person', () {
     expect(localEmbeddingModel.displayName, 'Snowflake Arctic Embed XS');
     expect(localEmbeddingModel.toMap(), {
-      'id': 'arctic-embed-xs-q8_0',
+      'id': 'arctic-embed-xs-f16',
       'displayName': 'Snowflake Arctic Embed XS',
       'url': localEmbeddingModel.url,
       'sha256': localEmbeddingModel.sha256,
-      'bytes': 25279840,
+      'bytes': 46221024,
       'dimensions': 384,
       'maxTokens': 512,
       'queryPrefix': localEmbeddingModel.queryPrefix,

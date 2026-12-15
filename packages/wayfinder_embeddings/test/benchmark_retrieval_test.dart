@@ -8,9 +8,34 @@ import 'package:wayfinder_embeddings/wayfinder_embeddings.dart';
 
 import '../tool/benchmark_retrieval.dart' show judge;
 import '../tool/benchmark_retrieval.dart' as benchmark;
+import '../tool/src/benchmark_models.dart';
 import 'support/counting_embedder.dart';
 
 void main() {
+  test(
+    'the default model and both retrieval baselines share one identity',
+    () async {
+      final current = LlamaEmbedder.modelNameFor(localEmbeddingModel);
+      expect(
+        benchmarkModels[localEmbeddingModel.id],
+        same(localEmbeddingModel),
+      );
+      expect(
+        LlamaEmbedder.modelNameFor(benchmarkModels['arctic-embed-xs-q8_0']!),
+        isNot(current),
+      );
+      for (final (name, key) in [
+        ('okf_retrieval', 'model'),
+        ('embedding_comparison', 'modelIdentity'),
+      ]) {
+        final file = File('fixtures/benchmarks/${name}_baseline.json');
+        final baseline =
+            jsonDecode(await file.readAsString()) as Map<String, Object?>;
+        expect(baseline[key], current, reason: file.path);
+      }
+    },
+  );
+
   test(
     'new fixture preserves frozen hashes and topic-separated splits',
     () async {

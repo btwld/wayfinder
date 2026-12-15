@@ -1,7 +1,7 @@
 ---
 type: Architecture Decision Record
 title: Embed with a verified local model
-description: Verified local Arctic Embed XS Q8_0 weights, chosen on size and cost.
+description: Arctic Embed XS F16 keeps the handoff result consistent on macOS and Linux ARM64.
 status: stable
 generated:
   by: claude-code/fable-5
@@ -14,6 +14,26 @@ sources:
 
 # Decision
 
-Use verified local Arctic Embed XS Q8_0 weights: in [synthetic comparisons](../../packages/wayfinder_embeddings/fixtures/README.md), XS matched larger Q8 models on 50 of 60 first-context judgments with lower per-query cost, supporting a size/cost choice rather than a general accuracy claim.
-Local inference costs model download, startup and disk space; omitting footnote definitions beside ordinary body passages reduces citation competition but can miss useful support, so reviewed regressions or independent-corpus gains should trigger reconsideration.
-Retrieval modes were replaced by [Use dense-only retrieval](retrieve-with-dense-search-only.md); model/input identity remains [pinned separately](../../packages/wayfinder_embeddings/lib/src/embedding/embedding_model_spec.dart).
+Use verified Arctic Embed XS F16 weights for local retrieval. The model uses
+384 dimensions and a 512-token context. The download takes 46.22 MB.
+The [model specification](../../packages/wayfinder_embeddings/lib/src/embedding/embedding_model_spec.dart)
+pins the file, its digest and the query prefix. Prepare the F16 file and
+rebuild each index once. The encoder identity separates the old and new indexes.
+
+On the [synthetic fixtures](../../packages/wayfinder_embeddings/fixtures/README.md),
+F16 ranked ownership above triage for the handoff question on macOS and Linux
+ARM64. Both systems returned the correct first passage for 52 of 60 answerable
+test questions with context. The development question `leases-follow` still
+produced different first passages. These results do not guarantee identical
+vectors or rankings across platforms.
+
+Local inference requires disk space and model startup time. Omitting footnote
+definitions beside ordinary body passages reduces citation competition but
+can hide useful support. Reconsider this choice if other corpora show regressions.
+See [Retrieve with dense search only](retrieve-with-dense-search-only.md).
+
+# Rejected
+
+- Arctic XS Q8_0 reduced the download to 25.28 MB. On macOS ARM64, it ranked
+  triage above ownership for the same handoff question and missed the retrieval
+  thresholds. The benchmark tool retains Q8_0 for comparisons.

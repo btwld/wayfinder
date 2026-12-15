@@ -269,7 +269,7 @@ jobs:
         if: github.event_name != 'workflow_dispatch'
         with:
           path: packages/wayfinder_embeddings/models
-          key: arctic-xs-q8-a2fe17db11616959ab2235a7727bc7d080becfe77b6ab16671b25866da8ea582
+          key: arctic-xs-f16-ce8bcc33af39387908b2d6693f095fa1ff23e3d096d110e7dddad6489d7c6125
       - if: runner.os != 'Linux'
         working-directory: packages/wayfinder
         run: dart test --concurrency=2 --exclude-tags stress
@@ -479,7 +479,7 @@ jobs:
       - uses: actions/cache@v4
         with:
           path: packages/wayfinder_embeddings/models
-          key: arctic-xs-q8-a2fe17db11616959ab2235a7727bc7d080becfe77b6ab16671b25866da8ea582
+          key: arctic-xs-f16-ce8bcc33af39387908b2d6693f095fa1ff23e3d096d110e7dddad6489d7c6125
       - run: dart run melos run objectbox:install
       - run: dart run tool/prepare_model.dart
         working-directory: packages/wayfinder_embeddings
