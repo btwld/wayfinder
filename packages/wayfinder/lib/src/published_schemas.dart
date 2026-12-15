@@ -4,6 +4,17 @@ import 'package:ack/ack.dart';
 
 import 'generated/published_schemas.g.dart';
 
+typedef _FormatImporter =
+    AckSchema<Object, Object> Function(Object document, {bool assertFormats});
+
+/// Import published and rule schemas with the same date-time checks.
+/// Ack 1 asserts formats by default. Ack 2 requires an explicit opt-in.
+AckSchema<Object, Object> importWithFormats(Map<String, Object?> document) {
+  const AckSchema<Object, Object> Function(Object) load = Ack.fromJsonSchema;
+  if (load is _FormatImporter) return load(document, assertFormats: true);
+  return load(document);
+}
+
 final _configuration = PublishedSchema(wayfinderConfigurationSchema);
 final _package = PublishedSchema(wayfinderProfileSchema);
 
@@ -44,9 +55,7 @@ final class PublishedSchema {
     : _document = jsonDecode(source) as Map<String, Object?>;
 
   final Map<String, Object?> _document;
-  // The published schemas assert `format`, as the rule subset does; Ack only
-  // does when asked, since Draft 2020-12 makes it an annotation by default.
-  late final _schema = Ack.fromJsonSchema(_document, assertFormats: true);
+  late final _schema = importWithFormats(_document);
 
   PublishedSchemaViolation? violation(Object? value) {
     final result = _schema.safeParse(value);

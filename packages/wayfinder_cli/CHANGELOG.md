@@ -1,3 +1,16 @@
+# 0.5.0
+
+- **Breaking change**. Migrate format 2 Profiles and their parents to
+  format 3 before validation. Update pinned revisions, run
+  `wayfinder upgrade`, and commit the lock and installed skills.
+- The native runtime includes Arctic Embed XS F16. Update any Q8_0 model
+  override and run `wayfinder index <bundle>` for each bundle. The new
+  runtime stores indexes in SQLite. Older releases need to rebuild them.
+- Use `lookup` for literal identifiers and `lookup --cell` for table cells.
+  Use `index --progress` to follow indexing and `status` to check an index.
+- MCP search supports status filters and coverage. Clients can request
+  progress notifications when they index a bundle.
+
 # 0.5.0-beta.2
 
 - Bundle Arctic Embed XS F16 for local retrieval. Update model overrides and

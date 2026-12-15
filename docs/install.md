@@ -225,11 +225,10 @@ Saved indexes are not removed by uninstalling runtime files.
 dart pub global activate wayfinder_cli
 ```
 
-Unversioned activation selects the latest compatible stable release. To try
-the format-3 prerelease once it is on pub.dev, run
-`dart pub global activate wayfinder_cli 0.5.0-beta.2`. Before switching,
-check the [Profile migration instructions](../knowledge/ways-of-working/release-wayfinder.md#format-3-rollout-window)
-for the project and its parent Profiles.
+Unversioned activation selects the latest compatible stable release. Before
+upgrading from 0.4, check the [Profile migration instructions](../knowledge/ways-of-working/release-wayfinder.md#format-3-rollout-window)
+for the project and its parent Profiles. After upgrading from Q8_0, update
+any model override and run `wayfinder index <bundle>` once per bundle.
 
 Global activation supports validation and MCP validation. Retrieval additionally
 needs the native library/model setup described in the [package guide](https://pub.dev/packages/wayfinder_cli);

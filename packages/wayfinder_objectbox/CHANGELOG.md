@@ -1,3 +1,8 @@
+# Unreleased
+
+- Require `wayfinder_embeddings` 0.6.0. The driver still needs ObjectBox 6
+  and remains in beta.
+
 # 0.1.0-beta.1
 
 - Rescore returned candidates at extreme vector scales with scaled cosine.

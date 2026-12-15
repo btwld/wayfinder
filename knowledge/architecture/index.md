@@ -5,7 +5,7 @@
 # Architecture Decision Record
 
 * [Expose embeddable libraries and leave resources to the host](expose-embeddable-libraries.md) - Project and retrieval behavior are public libraries with injected resources, bounded roots, typed failures and host-owned lifecycle.
-* [Keep dependencies compatible with hosts](keep-dependencies-host-compatible.md) - Ack 2 and analyzer 13 are adopted for host compatibility, which moves ObjectBox to its 6 preview until the first stable 6 release.
+* [Keep dependencies compatible with hosts](keep-dependencies-host-compatible.md) - Wayfinder supports hosts on Ack 1 and Ack 2. The optional ObjectBox driver needs the ObjectBox 6 preview for analyzer compatibility.
 * [Project the ordinary OKF graph](project-the-ordinary-okf-graph.md) - The graph is OKF's own, with typed relationship edges beside it, projected in the project library and never a source of truth.
 * [Run explicit local operations from one CLI](run-explicit-local-operations.md) - One CLI validates, indexes and searches; no command downloads a model or rebuilds an index implicitly.
 * [Serve MCP over the CLI's services](serve-mcp-over-shared-services.md) - Validate, index, search, query and graph over local MCP stdio on the CLI's own services, with no HTTP, authentication or authoring tool.

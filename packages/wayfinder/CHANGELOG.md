@@ -1,3 +1,16 @@
+# 0.5.0
+
+- Support Ack 1.7.1 with OKF 0.6 and Ack 2 with OKF 0.7. Both combinations
+  check date-time values in Profile rules and published schemas.
+- **Breaking change**. Validation requires Profile package format 3. Review
+  each use of `sibling_directory` and migrate the selected Profile and all
+  its parents. Update pinned source references before running
+  `wayfinder upgrade`. Commit the refreshed lock and installed skills.
+- Use `lookupWayfinderLiteral` for exact identifiers and table cells. The
+  project API also supports portable browsing of captured knowledge.
+- Profile resolution retries short Windows sharing violations. Adoption
+  preserves independent edits during rollback.
+
 # 0.5.0-beta.3
 
 - Retry short Windows sharing violations when two Profile resolutions cache

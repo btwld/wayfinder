@@ -1,3 +1,15 @@
+# 0.6.0
+
+- **Breaking change**. `KnowledgeIndex` includes context by default.
+  Synchronize existing indexes again or specify `includeContext: false`
+  to keep the old behavior. Custom `EmbeddingModelSpec` values need a
+  `displayName`.
+- Prepare Arctic Embed XS F16 and rebuild indexes that used Q8_0. The new
+  model corrects the incident handoff ranking on macOS ARM64.
+- **Breaking change**. Import `ObjectBoxStore` from
+  `package:wayfinder_objectbox/wayfinder_objectbox.dart`. Keep the existing
+  database directory. For SQLite storage, add `wayfinder_drift`.
+
 # 0.6.0-beta.2
 
 - Use Arctic Embed XS F16 to correct the incident handoff ranking on macOS

@@ -1,5 +1,6 @@
 import 'package:ack/ack.dart';
 
+import '../published_schemas.dart' show importWithFormats;
 import 'profile.dart' show Slot;
 
 final class RuleSchemaException implements Exception {
@@ -126,9 +127,7 @@ final class RuleSchema {
 
   static AckSchema<Object, Object> _import(Map<String, Object?> document) {
     try {
-      // The subset evaluates `format` ("date-time" only); Draft 2020-12 makes
-      // it an annotation unless asserted.
-      return Ack.fromJsonSchema(document, assertFormats: true);
+      return importWithFormats(document);
     } on JsonSchemaImportException catch (error) {
       final invalid = error.diagnostics
           .where((diagnostic) => !_unsupportedCodes.contains(diagnostic.code))

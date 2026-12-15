@@ -2,6 +2,7 @@
 
 ## 2026-12-14
 
+* **Update**: [Keep dependencies compatible with hosts](architecture/keep-dependencies-host-compatible.md) Support both Ack versions. Record the [OKF review](architecture/engine-compatibility-with-okf.md), [generator checks](ways-of-working/regenerate-schemas-and-goldens.md) and [0.5 migration](ways-of-working/release-wayfinder.md#format-3-rollout-window).
 * **Update**: [Release Wayfinder](ways-of-working/release-wayfinder.md) Require both CI runs for manual native releases. Align the [runner policy](ways-of-working/ration-hosted-runners.md) and [contributor checks](ways-of-working/run-contributor-checks.md).
 * **Update**: [Embed with a verified local model](retrieval/embed-with-a-local-model.md) Use Arctic XS F16 for incident handoff retrieval and update the [workspace preparation instructions](ways-of-working/develop-in-the-dart-workspace.md).
 * **Update**: [Run the contributor checks](ways-of-working/run-contributor-checks.md) Isolate the Windows CPU module for source inference and collect synthetic vectors on all three platforms.

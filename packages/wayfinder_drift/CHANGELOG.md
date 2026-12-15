@@ -1,3 +1,11 @@
+# 0.1.0
+
+- Use `SqliteGenerationFormat` for immutable saved indexes with filtered
+  vector search. Use `DriftStore` for mutable chunks and embeddings.
+- The CLI can convert a verified plain-file index without inference when
+  its input and model still match. Older clients must rebuild SQLite indexes.
+- Windows supports extended paths for the database and rollback journal.
+
 # 0.1.0-beta.1
 
 - Open Windows saved indexes with extended paths, including the staging
