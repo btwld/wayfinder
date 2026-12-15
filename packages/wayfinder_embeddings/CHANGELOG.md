@@ -1,13 +1,10 @@
-# Unreleased
+# 0.6.0-beta.2
 
 - Use Arctic Embed XS F16 to correct the incident handoff ranking on macOS
   ARM64. The verified download is 46.22 MB. Prepare the model again and
   rebuild indexes once. Existing Q8_0 caches and indexes remain separate.
-
-# 0.6.0-beta.2
-
 - Require Wayfinder 0.5.0-beta.3 for the concurrent Profile snapshot fix.
-  Embedding behavior and stored vector formats are unchanged.
+  This dependency update keeps the stored vector format unchanged.
 
 # 0.6.0-beta.1
 
