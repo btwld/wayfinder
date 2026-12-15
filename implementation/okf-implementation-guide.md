@@ -131,7 +131,7 @@ the bytes its generator writes with a generator revision,
 `okfIndexGeneratorRevision`: the okf release that last changed that output
 for any bundle. okf changes the output only in a minor release, so every
 release in one minor series writes the same bytes. Wayfinder depends on a
-range of okf releases within one revision (`^0.7.0-beta.1`, revision 0.5.0) and
+range of okf releases within one revision (`>=0.6.0 <0.8.0`, revision 0.5.0) and
 reports the release it runs, okf's `okfVersion`, as JSON `engine.okf` and a
 SARIF `tool.extensions` entry (§4.1). Golden reports over fixtures with
 generated indexes fail when a resolved `okf` release changes the generator's
@@ -942,6 +942,13 @@ Entries below are newest-first decision history. Earlier format numbers and
 "next wayfinder release" wording describe the decision at that time, not
 additional formats this engine reads. The current contract in §5.4 reads
 format 3 only; historical entries are not compatibility promises for format 2.
+
+**Stable dependencies for Wayfinder 0.5, 2026-12-14.**
+The CLI can use stable `okf` 0.6 with Ack 1. Hosts that use Ack 2 can
+keep `okf` 0.7. Both paths use generator revision 0.5.0 (§3.1).
+Read `engine.okf` for the resolved package version (§4.1).
+This dependency change preserves date-time checks and generated indexes.
+It requires no additional Profile or schema migration.
 
 **Candidate paths and reviewed skill changes, 2026-12-12.**
 A path like `../knowledge/cited.md` could bypass the loaded inventory in a
