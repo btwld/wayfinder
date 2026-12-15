@@ -20,8 +20,9 @@ the generated `packages/wayfinder/lib/src/generated/published_schemas.g.dart`. A
 either schema, run `dart run tool/generate_published_schemas.dart` and commit the result;
 `--check` is the CI gate for a stale file. The okf release and its index generator revision
 come from okf itself (`okfVersion` and `okfIndexGeneratorRevision`), so the `okf:` constraint,
-the same `^0.7.0-beta.1` in every package, is an ordinary range. Moving it to a new minor release
-can move the generator revision, which is a breaking engine change
+`>=0.6.0 <0.8.0`, covers [both reviewed versions](../architecture/engine-compatibility-with-okf.md).
+Check the generator revision before extending the range. A different
+generator revision breaks engine compatibility
 ([guide §5.6](../../implementation/okf-implementation-guide.md#56-rules-and-builtins)).
 
 Profiles are fetched through `wayfinder get`, not embedded in the engine, so

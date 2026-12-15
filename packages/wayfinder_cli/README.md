@@ -73,12 +73,6 @@ dart pub global activate wayfinder_cli
 wayfinder validate ./knowledge
 ```
 
-After publication, opt in to this prerelease with an explicit version.
-
-```bash
-dart pub global activate wayfinder_cli 0.5.0-beta.2
-```
-
 Add the Dart pub cache's `bin` directory to your `PATH` if `wayfinder` is not found.
 Validation and MCP discovery work without model weights. Indexing and search
 also require the verified embedding model and native libraries; pub.dev does

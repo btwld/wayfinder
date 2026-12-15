@@ -29,6 +29,12 @@ void main() {
     });
   }
 
+  test('published schemas reject invalid calendar dates', () {
+    final schema = PublishedSchema('{"type":"string","format":"date-time"}');
+    expect(schema.violation('2024-02-29T00:00:00Z'), isNull);
+    expect(schema.violation('2025-02-29T00:00:00Z')?.reason, 'fails format');
+  });
+
   test('a pattern failure carries the description nearest it', () {
     final described = PublishedSchema(
       jsonEncode({

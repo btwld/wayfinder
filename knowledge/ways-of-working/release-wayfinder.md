@@ -33,17 +33,19 @@ package's own policy; see the
 
 # Format-3 rollout window
 
-The published 0.4.0 engine reads format 2. A project tracking Bitwild at
-`ref: main` must pin its last format-2 revision before this preparation lands:
-`6890664959cad82da01bc4d9baeaf210d819055c`, with path `profiles/bitwild`.
-Run `get` with the 0.4.0 engine and commit the refreshed lock and installed
-skills. Keep that pin until a compatible 0.5 runtime is available, then move
-the source ref and every parent ref to format 3 and refresh again.
+Wayfinder 0.4 reads format 2. Projects that still use 0.4 must pin Bitwild
+to `6890664959cad82da01bc4d9baeaf210d819055c` at `profiles/bitwild`.
+Run `wayfinder get` with 0.4 and commit the lock and installed skills.
 
-The plugin's skill update becomes available from the default branch at merge;
-it does not wait for a native release. Keep existing plugin/runtime versions
-aligned during this window. A merge does not publish native binaries.
-Coordinate runtime availability and project pins before changing the plugin.
+Wayfinder 0.5 requires format 3. Review every use of `sibling_directory`.
+Update each Profile source and all parent references to format 3. Run
+`wayfinder upgrade` with 0.5 and commit the lock and installed skills.
+Replace any Q8_0 model override with the matching F16 model. Run
+`wayfinder index <bundle>` for each saved index that used Q8_0.
+
+The default branch supplies the plugin skills as soon as a merge changes
+the plugin version. Coordinate the plugin, runtime and project pins during
+the rollout. Native publication requires a separate manual run.
 
 # Prepare a release
 
