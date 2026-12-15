@@ -317,9 +317,11 @@ and model identity are unchanged.
 Benchmark inputs and recorded results live in [`fixtures/`](fixtures/README.md).
 Alternative model weights stay in benchmark tooling:
 `tool/prepare_benchmark_models.dart --output=DIR` downloads each one straight
-into `DIR/<model-id>/`, never into the Wayfinder data directory. The
-application uses Arctic XS F16. The benchmark tool also accepts the previous
-`arctic-embed-xs-q8_0` model with an explicit `--model-file`.
+into `DIR/<model-id>/`, never into the Wayfinder data directory.
+The application uses Arctic XS F16. To benchmark the previous Q8_0 model,
+pass both `--model=arctic-embed-xs-q8_0` and
+`--model-file=DIR/arctic-embed-xs-q8_0/embedding.gguf` to
+`tool/benchmark_retrieval.dart`. Omit the F16 baseline for this comparison.
 
 ## Write a storage driver
 
@@ -560,12 +562,14 @@ immutable revision, into the cache's default directory in the Wayfinder data
 directory, and verifies its size and SHA-256. It then stages a verified copy as
 `models/embedding.gguf` with a manifest, the spec's `toMap()`: its `id`,
 `displayName`, source, size, SHA-256, preprocessing and license. Weights stay
-out of Git. A model that an earlier release downloaded into llamadart's shared
-cache is copied from there and remains in that cache. From this package, add
-`--offline` to
-`dart run tool/prepare_model.dart` or `dart run tool/build_wayfinder_embeddings.dart` to
-require an already staged or cached model. Native build hooks may still need
-their own runtime cache; `--offline` controls model acquisition only.
+out of Git. Preparation can also copy the verified F16 file from llamadart's
+shared cache. It leaves the cached file in place.
+
+From this package, add `--offline` to `dart run tool/prepare_model.dart` or
+`dart run tool/build_wayfinder_embeddings.dart` to prevent model downloads.
+You must already have the pinned F16 file staged or cached. If you have only
+Q8_0, run `dart run tool/prepare_model.dart` online once. Native build hooks
+may still need their own runtime cache.
 
 To compare a cold download with verified offline reuse, run
 `dart run tool/benchmark_model_preparation.dart OUTPUT_JSON` from this
