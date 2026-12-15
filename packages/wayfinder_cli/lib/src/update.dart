@@ -119,8 +119,8 @@ class ReleaseChecker {
 
 /// Upgrades an installer-managed runtime and refreshes its agent skills.
 ///
-/// It reruns the release's own installer, which verifies every download and
-/// installs the bundled skills. A Dart installation is upgraded by pub; the
+/// A managed runtime reuses its bundled installer, including for downgrades.
+/// Other native installations use the target release's installer. A Dart installation is upgraded by pub; the
 /// Homebrew formula was removed, so Homebrew users reinstall with the script.
 class Updater {
   Updater({
@@ -145,11 +145,21 @@ class Updater {
   final RunInstaller _runInstaller;
   final Map<String, String> _environment;
 
-  Future<void> run({bool check = false, String? version}) async {
+  Future<void> run({
+    bool check = false,
+    String? version,
+    String? bundle,
+  }) async {
     if (check && version != null) {
       throw const WayfinderException(
         'usage',
         '--check cannot be combined with --version.',
+      );
+    }
+    if (check && bundle != null) {
+      throw const WayfinderException(
+        'usage',
+        '--check cannot be combined with --bundle.',
       );
     }
     if (version != null && !_published.hasMatch(version)) {
@@ -185,7 +195,14 @@ class Updater {
       );
       return;
     }
-    if (!newer) {
+    final path = p.normalize(executable);
+    final script = Platform.isWindows ? 'install.ps1' : 'install.sh';
+    final runtime = p.dirname(p.dirname(path));
+    final bundled = File(p.join(runtime, 'install', script));
+    final managed = await File(
+      p.join(runtime, '.wayfinder-runtime.json'),
+    ).exists();
+    if (!newer && !(managed && version != null)) {
       _out(
         'Wayfinder $wayfinderVersion is up to date. Refreshing agent skills.',
       );
@@ -194,7 +211,6 @@ class Updater {
       await setup.refreshPlugin();
       return;
     }
-    final path = p.normalize(executable);
     if (path.contains('${p.separator}Cellar${p.separator}')) {
       _out(
         'Wayfinder $target is available. The Homebrew formula was removed: '
@@ -213,37 +229,52 @@ class Updater {
       return;
     }
     // Installer layout: <root>/<version-id>/bin/wayfinder.
-    final root = p.dirname(p.dirname(p.dirname(path)));
+    final root = p.dirname(runtime);
     final record = File(
       p.join(
         root,
         Platform.isWindows ? 'installed-bin.txt' : 'install-dir.txt',
       ),
     );
-    if (!await record.exists()) {
+    if ((!managed || !Platform.isWindows) && !await record.exists()) {
       throw const WayfinderException(
         'update-failed',
         'Cannot tell how Wayfinder was installed. Rerun the installer from '
             'https://github.com/btwld/wayfinder/blob/main/docs/install.md.',
       );
     }
-    final script = Platform.isWindows ? 'install.ps1' : 'install.sh';
-    final body = await _download(
-      Uri.parse(
-        'https://raw.githubusercontent.com/$_repository/$_tag$target/tool/$script',
-      ),
-    );
+    if (managed && !await bundled.exists()) {
+      throw const WayfinderException(
+        'update-failed',
+        'The bundled installer is missing. Rerun the current public installer to repair Wayfinder.',
+      );
+    }
     final temporary = await Directory.systemTemp.createTemp(
       'wayfinder-update-',
     );
     try {
       final file = File(p.join(temporary.path, script));
-      await file.writeAsString(body);
+      if (managed) {
+        await bundled.copy(file.path);
+      } else {
+        await file.writeAsString(
+          await _download(
+            Uri.parse(
+              'https://raw.githubusercontent.com/$_repository/$_tag$target/tool/$script',
+            ),
+          ),
+        );
+      }
       final environment = {
         'WAYFINDER_VERSION': target,
         'WAYFINDER_INSTALL_ROOT': root,
+        'WAYFINDER_RUNTIME_MANAGER': managed ? path : '',
+        'WAYFINDER_UPDATE_BUNDLE': bundle ?? '',
+        'WAYFINDER_UPDATE_REUSE': version == null ? '1' : '',
         if (!Platform.isWindows)
-          'WAYFINDER_INSTALL_DIR': (await record.readAsString()).trim(),
+          'WAYFINDER_INSTALL_DIR': (await record.readAsString())
+              .replaceFirst(RegExp(r'^\uFEFF'), '')
+              .trim(),
       };
       final code = Platform.isWindows
           ? await _runInstaller('powershell', [
@@ -261,9 +292,19 @@ class Updater {
         );
       }
     } finally {
-      await temporary.delete(recursive: true);
+      try {
+        await temporary.delete(recursive: true);
+      } on FileSystemException catch (error) {
+        _out(
+          'Could not remove installer staging at ${temporary.path}: ${error.message}',
+        );
+      }
     }
-    await setup.refreshPlugin();
+    try {
+      await setup.refreshPlugin();
+    } on Object catch (error) {
+      _out('The runtime was installed. Plugin refresh failed: $error');
+    }
     _out(
       'Updated Wayfinder to $target. Restart agents to load the new runtime '
       'and skills.',

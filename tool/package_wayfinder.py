@@ -24,6 +24,7 @@ skills = [f'skills/{name}/SKILL.md' for name in [
     'adopt-knowledge-bundle', 'assess-knowledge-bundle',
     'author-knowledge-bundle', 'create-profile', 'use-wayfinder']]
 for name in ['LICENSE', 'models/embedding.gguf', 'models/manifest.json',
+             'install/install.sh', 'install/install.ps1', 'install/runtime-protocol',
              'licenses/wayfinder/LICENSE',
              'licenses/dart/packages.json', 'licenses/dart-sdk/LICENSE',
              'licenses/sqlite_vec/LICENSE-MIT', *skills]:

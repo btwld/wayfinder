@@ -39,6 +39,15 @@ Future<void> main(List<String> arguments) async {
     exitCode = await process.exitCode;
     if (exitCode != 0) return;
     final bundle = p.join(output.path, 'bundle');
+    final installers = await Directory(p.join(bundle, 'install')).create();
+    for (final script in ['install.sh', 'install.ps1']) {
+      await File(
+        p.join(workspace, 'tool', script),
+      ).copy(p.join(installers.path, script));
+    }
+    await File(
+      p.join(installers.path, 'runtime-protocol'),
+    ).writeAsString('1\n');
     final validatorLicense = await Directory(
       p.join(bundle, 'licenses', 'wayfinder'),
     ).create(recursive: true);

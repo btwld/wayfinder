@@ -60,17 +60,27 @@ verify_contents() {
   else shasum -a 256 -c SHA256SUMS >/dev/null; fi)
 }
 mkdir -p "$runtime_root" "$install_dir"
-# Refuse to replace a command managed by another installation method.
+# Keep the spelling passed to the Dart manager canonical, including macOS
+# temporary directories whose system path starts at /private/var.
+[ ! -L "$runtime_root" ] && [ ! -L "$install_dir" ] || fail 'Installation directories cannot be links.'
+original_root="$runtime_root"
+runtime_root="$(cd "$runtime_root" && pwd -P)"
+install_dir="$(cd "$install_dir" && pwd -P)"
 target="$install_dir/wayfinder"
-if [ -e "$target" ] || [ -L "$target" ]; then
-  [ -L "$target" ] || fail "$target already exists; choose another WAYFINDER_INSTALL_DIR."
-  case "$(readlink "$target")" in
-    "$runtime_root"/*) ;;
-    *) fail "$target belongs to another installation; choose another WAYFINDER_INSTALL_DIR." ;;
-  esac
-fi
+check_target() {
+  if [ -e "$target" ] || [ -L "$target" ]; then
+    [ -L "$target" ] && [ ! -d "$target" ] ||
+      fail "$target already exists; choose another WAYFINDER_INSTALL_DIR."
+    case "$(readlink "$target")" in
+      "$runtime_root"/*/bin/wayfinder|"$original_root"/*/bin/wayfinder) ;;
+      *) fail "$target belongs to another installation; choose another WAYFINDER_INSTALL_DIR." ;;
+    esac
+  fi
+}
+check_target
 stage="$(mktemp -d "$runtime_root/.install.XXXXXXXX")"
-trap 'rm -rf "$stage"' EXIT HUP INT TERM
+trap 'rm -rf "$stage"' EXIT
+trap 'exit 1' HUP INT TERM
 asset="wayfinder-$platform.tar.gz"
 printf 'Downloading Wayfinder %s for %s...\n' "$version" "$platform"
 curl --proto '=https' --tlsv1.2 -fsSL --retry 3 "$release_root/$asset" -o "$stage/$asset"
@@ -82,20 +92,40 @@ mkdir "$stage/bundle"
 tar -xzf "$stage/$asset" -C "$stage/bundle"
 verify_contents "$stage/bundle" || fail 'Bundle contents failed verification.'
 [ "$("$stage/bundle/bin/wayfinder" --version)" = "wayfinder $version" ] || fail 'Unexpected application version.'
-# Each installation has its own directory. Switching commands preserves running
-# processes, previous runtimes and user indexes. Reinstalling also repairs assets.
-destination="$runtime_root/$version-$(basename "$stage")"
-mv "$stage/bundle" "$destination"
-ln -sfn "$destination/bin/wayfinder" "$install_dir/wayfinder"
-# wayfinder update reinstalls into the same command directory.
-printf '%s\n' "$install_dir" > "$runtime_root/install-dir.txt"
-printf 'Installed Wayfinder %s in %s\n' "$version" "$install_dir"
-# Agent skills ship with releases that bundle them. A skills failure never
-# undoes the installed runtime.
-if [ "$skills" != none ] && [ -d "$destination/skills" ]; then
-  "$destination/bin/wayfinder" skills install --agent="$skills" ||
-    printf 'wayfinder install: skills were not installed; run wayfinder skills install.\n' >&2
+stage_name="$(basename "$stage")"
+id="$version-$stage_name"
+destination="$runtime_root/$id"
+manager="${WAYFINDER_RUNTIME_MANAGER:-}"
+if [ -f "$stage/bundle/install/runtime-protocol" ]; then
+  # Run outside the directory being activated. Windows also needs this to
+  # avoid moving an executable that's currently mapped.
+  mkdir "$stage/manager"
+  cp -R "$stage/bundle/bin" "$stage/bundle/lib" "$stage/manager/"
+  manager="$stage/manager/bin/wayfinder"
+elif [ -z "$manager" ] && [ -f "$target" ]; then
+  active="$(readlink "$target")"
+  if [ -f "${active%/bin/wayfinder}/install/runtime-protocol" ]; then manager="$active"; fi
 fi
+if [ -n "$manager" ]; then
+  "$manager" --activate-runtime "$runtime_root" "$stage_name" "$id" "$skills" "$install_dir"
+else
+  # Public scripts can still install releases that predate runtime management.
+  [ ! -e "$runtime_root/.wayfinder-activations.json" ] ||
+    fail 'Use wayfinder update --version from a retained managed runtime to install this older release.'
+  check_target
+  mv "$stage/bundle" "$destination"
+  link_stage="$(mktemp -d "$install_dir/.wayfinder-link.XXXXXXXX")"
+  trap 'rm -rf "$stage" "$link_stage"' EXIT
+  ln -s "$destination/bin/wayfinder" "$link_stage/wayfinder"
+  printf '%s\n' "$install_dir" > "$stage/install-dir.txt"
+  mv -f "$stage/install-dir.txt" "$runtime_root/install-dir.txt"
+  mv -f "$link_stage/wayfinder" "$target"
+  if [ "$skills" != none ] && [ -d "$destination/skills" ]; then
+    "$destination/bin/wayfinder" skills install --agent="$skills" ||
+      printf 'wayfinder install: skills were not installed; run wayfinder skills install.\n' >&2
+  fi
+fi
+printf 'Installed Wayfinder %s in %s\n' "$version" "$install_dir"
 case ":$PATH:" in
   *":$install_dir:"*) ;;
   *) printf 'Add %s to PATH, then open a new terminal.\n' "$install_dir" ;;

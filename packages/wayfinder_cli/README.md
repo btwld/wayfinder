@@ -352,8 +352,18 @@ decision rationale.
 wayfinder skills install [--agent=all|claude|agents]
 wayfinder skills status
 wayfinder setup [<project>] [--bundle=<path>] [--hooks] [--session-hooks]
-wayfinder update [--check | --version=<version>]
+wayfinder update [--check | --version=<version>] [--bundle=<path>]
+wayfinder cleanup [--dry-run]
 ```
+
+Native installers keep the active and previous working releases and clean up
+obsolete runtimes with recorded ownership and no running processes. Run
+`wayfinder cleanup --dry-run` to see what would be removed and why other
+entries are kept. Run `wayfinder cleanup` to apply those checks, including
+after stopping an older MCP server. Installations from older scripts remain
+unmanaged. Use `update --bundle <path>` to inspect a bundle's index after
+activation. For rollback, model changes and Profile migration, see the
+[installation guide](../../docs/install.md#upgrade-and-troubleshoot).
 
 Native bundles include the skill family. `skills install` uses the `wayfinder`
 Claude Code plugin when the `claude` CLI is available, otherwise copies the

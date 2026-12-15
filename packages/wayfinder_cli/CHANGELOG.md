@@ -1,3 +1,13 @@
+# Unreleased
+
+- Native installers record successful activations and keep the current and
+  previous working runtime. `wayfinder cleanup --dry-run` previews obsolete
+  installations. Cleanup retains legacy, busy, incomplete and redirected
+  runtimes.
+- Native updates report index status for a configured project or
+  `--bundle <path>` and explain explicit recovery for indexes and format 2
+  Profiles.
+
 # 0.5.0
 
 - **Breaking change**. Migrate format 2 Profiles and their parents to

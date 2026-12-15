@@ -1,5 +1,9 @@
 # Knowledge Log
 
+## 2026-12-15
+
+* **Update**: [Run explicit local operations from one CLI](architecture/run-explicit-local-operations.md) Record native activation, runtime retention and project recovery. Include disposable installer verification in [Release Wayfinder](ways-of-working/release-wayfinder.md#release-gates).
+
 ## 2026-12-14
 
 * **Update**: [Keep dependencies compatible with hosts](architecture/keep-dependencies-host-compatible.md) Support both Ack versions. Record the [OKF review](architecture/engine-compatibility-with-okf.md), [generator checks](ways-of-working/regenerate-schemas-and-goldens.md) and [0.5 migration](ways-of-working/release-wayfinder.md#format-3-rollout-window).

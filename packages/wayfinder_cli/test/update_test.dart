@@ -186,6 +186,37 @@ void main() {
       expect(output.last, contains('Updated Wayfinder to 99.0.0'));
     });
 
+    test(
+      'reuses the bundled installer only for an explicit same-version repair',
+      () async {
+        final bin = p.join(runtime, '0.0.1-abc', 'bin');
+        final executable = p.join(
+          bin,
+          Platform.isWindows ? 'wayfinder.exe' : 'wayfinder',
+        );
+        final packaged = Directory(p.join(p.dirname(bin), 'install'))
+          ..createSync();
+        File(
+          p.join(
+            packaged.path,
+            Platform.isWindows ? 'install.ps1' : 'install.sh',
+          ),
+        ).writeAsStringSync('bundled installer');
+        File(
+          p.join(p.dirname(bin), '.wayfinder-runtime.json'),
+        ).writeAsStringSync('{}');
+        final tool = updater([
+          release('wayfinder-v$wayfinderVersion'),
+        ], executable: executable);
+        await tool.run();
+        expect(installs, isEmpty);
+        expect(downloads, isEmpty);
+        await tool.run(version: wayfinderVersion);
+        expect(installs.single['WAYFINDER_RUNTIME_MANAGER'], executable);
+        expect(downloads, isEmpty);
+      },
+    );
+
     test('keeps the current runtime when the installer fails', () async {
       await expectLater(
         updater([release('wayfinder-v99.0.0')], exit: 1).run(),
