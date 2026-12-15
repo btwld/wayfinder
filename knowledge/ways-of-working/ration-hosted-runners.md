@@ -1,7 +1,7 @@
 ---
 type: Decision
 title: Ration hosted runners
-description: Automatic Linux checks, manual three-platform verification, paused native distribution, draft and non-code skips, and the knowledge job.
+description: Automatic Linux checks, manual three-platform verification and distribution, draft and non-code skips, and the knowledge job.
 status: stable
 generated:
   by: claude-code/opus-5-5
@@ -19,7 +19,8 @@ Manually dispatch **CI** to verify native sources and archives on Linux x64,
 macOS ARM64 and Windows x64 together.
 The dispatch checks for successful push/main CI on the exact commit before
 scheduling the matrix. It skips the regular workspace, release-tool,
-ObjectBox and knowledge jobs. Native distribution remains paused.
+ObjectBox and knowledge jobs. A separate manual dispatch publishes native
+binaries after both CI runs pass for the tagged commit.
 See [Release Wayfinder](release-wayfinder.md#native-distribution).
 The separate installer-script workflow checks PowerShell 7 and Windows
 PowerShell 5.1 on installer pull requests. Public installer verification runs
@@ -51,3 +52,5 @@ runner only for `workflow_dispatch`.
 
 * Pausing macOS and Windows native verification left no way to check all
   three new archives together before a release.
+* The push run alone cannot supply the three archives. Only manual CI
+  builds and verifies all three together.

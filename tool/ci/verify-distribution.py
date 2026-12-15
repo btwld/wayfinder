@@ -57,7 +57,15 @@ def check_embedding_runtime(platform, files):
 parser = argparse.ArgumentParser(description=__doc__)
 parser.add_argument('directory', type=Path)
 args = parser.parse_args()
-for platform in ['linux-x64', 'macos-arm64', 'windows-x64']:
+platforms = ('linux-x64', 'macos-arm64', 'windows-x64')
+# The publisher uploads every *.tar.gz and *.sha256 in this directory.
+expected_assets = {f'wayfinder-{platform}.tar.gz{suffix}'
+                   for platform in platforms for suffix in ('', '.sha256')}
+for asset in args.directory.iterdir():
+    if asset.name.endswith(('.tar.gz', '.sha256')) and asset.name not in expected_assets:
+        raise SystemExit(f'Unexpected release asset: {asset.name}')
+
+for platform in platforms:
     archive = args.directory / f'wayfinder-{platform}.tar.gz'
     checksum = archive.with_name(archive.name + '.sha256')
     expected = checksum.read_text().split()[0]

@@ -370,7 +370,24 @@ class WorkflowContractTest(unittest.TestCase):
 
     def test_distribution_stays_standard_ubuntu_without_pull_requests(self):
         text = (ROOT / '.github/workflows/distribute-wayfinder.yml').read_text(encoding='utf-8')
-        self.assertIn('if: ${{ false }}', _job_section(text, 'prepare:'))
+        self.assertIn('\n  workflow_dispatch:\n', text)
+        self.assertNotIn('\n  push:', text)
+        prepare = _job_section(text, 'prepare:')
+        publish = _job_section(text, 'publish-github:')
+        self.assertNotIn('if: ${{ false }}', prepare)
+        self.assertLess(prepare.index('python3 tool/ci/verify-native-release.py'),
+                        prepare.index('uses: actions/download-artifact@'))
+        self.assertIn('python3 tool/ci/verify-distribution.py build/distribution', prepare)
+        self.assertIn('needs: prepare', publish)
+        self.assertEqual(text.count('contents: write'), 1)
+        self.assertIn('contents: write', publish)
+        for section in (prepare, publish):
+            self.assertIn('fetch-tags: true', section)
+            self.assertIn('run-id: ${{ inputs.verification_run_id }}', section)
+            self.assertIn('digest-mismatch: error', section)
+        self.assertIn('artifact-ids: ${{ steps.verify.outputs.artifact_id }}', prepare)
+        self.assertIn('artifact-ids: ${{ needs.prepare.outputs.artifact_id }}', publish)
+        self.assertIn('WAYFINDER_VERSION: ${{ needs.prepare.outputs.version }}', text)
         self.assertNotIn('pull_request:', text)
         self.assertIn('cancel-in-progress: false', text)
         self.assertNotIn('ubuntu-slim', text)

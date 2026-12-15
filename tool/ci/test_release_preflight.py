@@ -126,40 +126,97 @@ class SourceCiTest(unittest.TestCase):
         self.assertEqual(module.verify([ci(event='pull_request'), ci()],
                                        'checked-sha', 'btwld/wayfinder').status, 'passed')
 
-    def test_distribution_adapter_requires_release_eligible_source_ci(self):
-        workflow = (preflight.ROOT / '.github/workflows/distribute-wayfinder.yml').read_text()
-        section = workflow.split('      - name: Require the application tag and successful CI\n', 1)[1]
-        inline = textwrap.dedent(section.split('        run: |\n', 1)[1].split('      - uses:', 1)[0])
-        sha = 'a' * 40
 
-        def command_output(command, **kwargs):
-            if command[:4] == ['git', 'rev-list', '-n', '1']:
-                return sha + '\n'
-            self.assertEqual(command, ['gh', 'api', 'repos/btwld/wayfinder/actions/runs/123'])
-            return json.dumps(run)
+class NativeReleaseTest(unittest.TestCase):
+    def setUp(self):
+        spec = importlib.util.spec_from_file_location(
+            'native_release', preflight.ROOT / 'tool/ci/verify-native-release.py')
+        self.release = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(self.release)
+        self.env = {'GITHUB_REPOSITORY': 'btwld/wayfinder', 'GITHUB_REF': 'refs/heads/main',
+                    'GITHUB_SHA': 'checked-sha', 'CI_RUN_ID': '123', 'VERIFICATION_RUN_ID': '456'}
+        self.version = publication.workspace_packages(preflight.ROOT)['wayfinder_cli'].version
+        self.artifact = {'name': 'wayfinder-distribution', 'id': 789, 'expired': False,
+                         'digest': 'sha256:' + 'a' * 64,
+                         'workflow_run': {'id': 456, 'head_sha': 'checked-sha'}}
+        self.jobs = [{'name': name, 'conclusion': 'success'} for name in (
+            'native-retrieval (ubuntu-latest, stable)', 'native-retrieval (macos-15, stable)',
+            'native-retrieval (windows-2025, stable)', 'verify-archives')]
+        self.responses = {
+            '123': ci(id=123),
+            '456': ci(id=456, event='workflow_dispatch', run_attempt=2,
+                      head_repository={'full_name': 'btwld/wayfinder'}),
+            '456/attempts/2/jobs?per_page=100': {'jobs': self.jobs},
+            '456/artifacts?name=wayfinder-distribution': {'artifacts': [self.artifact]},
+        }
 
-        original_directory = Path.cwd()
-        original_path = sys.path.copy()
-        try:
-            os.chdir(preflight.ROOT)
-            for event, branch, accepted in [('pull_request', 'feature', False),
-                                            ('pull_request', 'main', False),
-                                            ('push', 'feature', False), ('push', 'main', True)]:
-                with self.subTest(event=event, branch=branch):
-                    run = ci(head_sha=sha, event=event, head_branch=branch)
-                    with mock.patch.dict(os.environ, {'GITHUB_SHA': sha,
-                                                     'GITHUB_REPOSITORY': 'btwld/wayfinder',
-                                                     'CI_RUN_ID': '123'}, clear=True), \
-                            mock.patch('subprocess.check_output', side_effect=command_output) as commands:
-                        if accepted:
-                            exec(compile(inline, '<distribution-prepare>', 'exec'), {})
-                        else:
-                            with self.assertRaises(SystemExit):
-                                exec(compile(inline, '<distribution-prepare>', 'exec'), {})
-                        self.assertEqual(commands.call_count, 2)
-        finally:
-            os.chdir(original_directory)
-            sys.path[:] = original_path
+    def prepare(self, *, tag='checked-sha', published=True):
+        def git(root, *args):
+            if args == ('rev-parse', 'HEAD'):
+                return 'checked-sha'
+            self.assertEqual(args, ('rev-list', '-n', '1', f'refs/tags/wayfinder-v{self.version}'))
+            return tag
+
+        with mock.patch.object(self.release, 'git', git), \
+                mock.patch.object(self.release, 'api', self.responses.__getitem__), \
+                mock.patch.object(self.release, 'published_versions',
+                                  return_value={self.version} if published else set()):
+            return self.release.prepare(self.env)
+
+    def test_publisher_cannot_pick_up_an_unverified_extra_archive_or_checksum(self):
+        verifier = preflight.ROOT / 'tool/ci/verify-distribution.py'
+        for name in ('extra.tar.gz', 'extra.sha256'):
+            with self.subTest(name=name), tempfile.TemporaryDirectory() as directory:
+                (Path(directory) / name).touch()
+                result = subprocess.run([sys.executable, str(verifier), directory],
+                                        text=True, capture_output=True)
+                self.assertNotEqual(result.returncode, 0)
+                self.assertIn(f'Unexpected release asset: {name}', result.stderr)
+
+    def test_selects_the_distribution_from_the_manual_run(self):
+        self.assertEqual(self.prepare(), (self.version, 789))
+
+    def test_requires_main_two_run_ids_the_matching_tag_and_hosted_cli(self):
+        for key, value in [('GITHUB_REPOSITORY', 'other/wayfinder'), ('GITHUB_REF', 'refs/heads/dev'),
+                           ('CI_RUN_ID', ''), ('VERIFICATION_RUN_ID', '123'),
+                           ('VERIFICATION_RUN_ID', '456/other')]:
+            with self.subTest(key=key), mock.patch.dict(self.env, {key: value}), \
+                    self.assertRaises(ValueError):
+                self.prepare()
+        with self.assertRaisesRegex(ValueError, 'tag|wayfinder-v'):
+            self.prepare(tag='other')
+        with self.assertRaisesRegex(ValueError, 'pub.dev'):
+            self.prepare(published=False)
+
+    def test_neither_run_can_replace_the_other(self):
+        for key, event in [('123', 'workflow_dispatch'), ('456', 'push')]:
+            for field, value in [('event', event), ('event', 'pull_request'),
+                                 ('repository', {'full_name': 'other/wayfinder'}),
+                                 ('head_branch', 'feature'), ('head_sha', 'other'),
+                                 ('path', '.github/workflows/other.yml'),
+                                 ('status', 'in_progress'), ('conclusion', 'failure')]:
+                with self.subTest(run=key, field=field), \
+                        mock.patch.dict(self.responses[key], {field: value}), \
+                        self.assertRaises(ValueError):
+                    self.prepare()
+
+    def test_requires_each_platform_and_archive_job_in_the_same_attempt(self):
+        for job in self.jobs:
+            with self.subTest(job=job['name']), mock.patch.dict(job, conclusion='skipped'), \
+                    self.assertRaisesRegex(ValueError, 'Missing successful jobs'):
+                self.prepare()
+
+    def test_rejects_missing_ambiguous_or_unverified_artifacts(self):
+        response = self.responses['456/artifacts?name=wayfinder-distribution']
+        for artifacts in ([], [self.artifact, self.artifact]):
+            with mock.patch.dict(response, artifacts=artifacts), self.assertRaises(ValueError):
+                self.prepare()
+        for changes in ({'name': 'other'}, {'expired': True}, {'digest': None},
+                        {'id': 0}, {'workflow_run': {'id': 123, 'head_sha': 'checked-sha'}},
+                        {'workflow_run': {'id': 456, 'head_sha': 'other'}}):
+            with self.subTest(changes=changes), mock.patch.dict(self.artifact, changes), \
+                    self.assertRaises(ValueError):
+                self.prepare()
 
 
 class HostedProbeTest(unittest.TestCase):

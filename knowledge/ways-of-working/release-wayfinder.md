@@ -42,9 +42,8 @@ the source ref and every parent ref to format 3 and refresh again.
 
 The plugin's skill update becomes available from the default branch at merge;
 it does not wait for a native release. Keep existing plugin/runtime versions
-aligned during this window. Native distribution remains paused; merging the
-preparation does not promise immediate native 0.5 availability. Coordinate
-runtime availability and project pins before landing the format/plugin flip.
+aligned during this window. A merge does not publish native binaries.
+Coordinate runtime availability and project pins before changing the plugin.
 
 # Prepare a release
 
@@ -86,12 +85,8 @@ Upload reruns skip an occupied package version, including a retracted one:
 retraction does not free its version number. A retracted sibling still fails
 the dependency gate and needs a new usable version before dependents publish.
 
-While native distribution is paused, pub.dev-only releases may proceed with
-successful push/main CI for the exact commit and hosted-dependency checks; the
-three-platform native and public installer gates apply when native distribution
-resumes.
-
-For a hosted-only release, stop after step 4.
+For a hosted-only release, stop after step 4. Native publication also requires
+the three-platform checks and a separate manual dispatch.
 
 1. Merge the preparation change and verify a successful push to `main` for
    that exact commit. For native distribution also require successful builds
@@ -106,9 +101,8 @@ For a hosted-only release, stop after step 4.
    overrides), analyze it and run `dart pub publish --dry-run`.
 4. Publish `wayfinder-v<version>` at the same checked commit and wait for CLI
    package publication.
-5. Only after [native distribution](#native-distribution) resumes, use the
-   checked application tag and verified three-platform inputs to publish
-   the native release, then verify the public installer jobs.
+5. Start [native distribution](#native-distribution) manually. Check the
+   public installer result for the published version.
 
 ## Release preflight
 
@@ -204,24 +198,30 @@ workflow recognizes an already-published version and skips upload.
 
 # Native distribution
 
-Native publication remains paused under the
-[hosted runner policy](ration-hosted-runners.md). To verify a candidate,
-wait for successful push/main CI on its commit. In Actions, open **CI** and
-select **Run workflow** on `main` while it points to that commit. The workflow
-checks push/main evidence for the dispatch SHA before starting native runners.
+Only a manual dispatch publishes binaries. A tag push publishes the CLI to
+pub.dev and does not start native distribution.
 
-Require successful `native-retrieval` jobs for Linux x64, macOS ARM64 and
-Windows x64 and a successful `verify-archives` job. Each platform tests the
-CLI and native retrieval, checks relocated CLI/MCP behavior and installs its
-new archive without Dart. The final job checks all three archives, manifests
-and checksums from that run and saves the `wayfinder-distribution` artifact.
-Record both run IDs and verify both SHAs against the prepared commit.
+1. Wait for **CI** to pass on the push to `main`. Record the run ID.
+2. In Actions, select **CI** and **Run workflow** on `main` at that commit.
+   This run first checks the push result. Each platform tests retrieval,
+   the relocated CLI and MCP server, and installation without Dart.
+   The `verify-archives` job validates the manifests and checksums and uploads
+   one `wayfinder-distribution` artifact. Record this second run ID.
+3. After step 4 of the [publication order](#prepare-a-release), open
+   [Distribute Wayfinder native release](../../.github/workflows/distribute-wayfinder.yml)
+   on `main`. Enter the push run ID in `ci_run_id` and the manual CI run ID in
+   `verification_run_id`. Use the numbers after `/actions/runs/` in the run URLs.
 
-The dispatch cannot replace push/main CI. The paused **Distribute Wayfinder
-native release** workflow still expects all three archives in the push run.
-Before enabling publication, require the successful verification run for the
-same tagged commit as well as the original push/main gate. Fetch tags at
-checkout so the publishing adapter can verify the application tag locally.
+The checkout, application tag and both CI runs must identify the same commit.
+The [release check](../../tool/ci/verify-native-release.py) requires a successful
+manual run with all three platform jobs and archive verification in one attempt.
+If a platform fails, rerun all jobs or start a new manual CI run.
+If the artifact expires, run manual CI again at the tagged commit.
+Do not move a published tag when `main` advances.
+
+The read-only preparation job checks the hosted CLI version, the artifact
+digest and the contents of all three archives. Only the publication job has
+write access. It downloads the same artifact by ID and verifies it again.
 
 The cli_pkg/Grinder entry point is `wayfinder-deploy-github`. Its adapter retains complete native libraries,
 model, licenses and checksums; cli_pkg's default executable archive is insufficient.
