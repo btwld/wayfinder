@@ -124,7 +124,8 @@ Under the [hosted runner policy](../knowledge/ways-of-working/ration-hosted-runn
 a manual CI run requires successful push/main CI for the exact commit. On
 stable Dart it adds macOS ARM64 and Windows x64 source tests, runs native
 retrieval and installer checks on both platforms and Linux x64, and verifies
-the three new archives together. Native publication remains paused.
+the three new archives together. Native publication requires a separate
+manual dispatch with both successful CI runs for the tagged commit.
 See [native verification](../knowledge/ways-of-working/release-wayfinder.md#native-distribution).
 The separate
 [installer-script workflow](../.github/workflows/installer-scripts.yml) checks

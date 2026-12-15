@@ -43,7 +43,7 @@ void main() {
       isNot(contains(RegExp(r'^  distribute:', multiLine: true))),
     );
     expect(RegExp(r'wayfinder-deploy-github').allMatches(workflow).length, 1);
-    expect(workflow, contains('needs: publish-github'));
+    expect(workflow, contains('needs: [prepare, publish-github]'));
     expect(workflow, contains('WAYFINDER_VERSION'));
     expect(workflow, contains('WAYFINDER_USE_LOCAL_INSTALLER'));
   });

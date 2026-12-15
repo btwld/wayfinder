@@ -103,7 +103,8 @@ and native tests, and checks all three archives together. Once the model is
 ready, the manual run builds and tests the relocated CLI and MCP server even
 if a source test fails. After the knowledge cases pass, it runs the memory,
 Drift and comparison benchmarks independently. A failed check still blocks
-archive verification. Publication remains paused.
+archive verification. A separate manual release requires both successful
+CI runs and the matching application tag.
 
 Windows Dart source checks use a temporary directory with the pinned
 `llama.dll` and CPU backend modules. Pointing the runtime at the full package
