@@ -85,7 +85,10 @@ fi
         return result.stdout
 
     binary = root / 'commands/wayfinder'
-    runtime = Path(env['WAYFINDER_INSTALL_ROOT'])
+    # Keep the supplied paths above. The installer records physical paths
+    # (for example /private/var when macOS supplies /var as the temp parent).
+    physical_root = root.resolve(strict=True)
+    runtime = physical_root / 'runtime'
     corpus = workspace / 'packages/wayfinder_cli/test/fixtures/knowledge'
 
     def command(*arguments, expected=0):
@@ -136,7 +139,8 @@ fi
     skill_files = [home / base / 'skills/use-wayfinder/SKILL.md'
                    for base in ['.claude', '.agents']]
     assert all(file.is_file() for file in skill_files), skill_files
-    assert (root / 'runtime/install-dir.txt').read_text().strip() == str(root / 'commands')
+    recorded = (runtime / 'install-dir.txt').read_text().strip()
+    assert recorded == str(physical_root / 'commands'), (recorded, physical_root)
     for file in skill_files:
         shutil.rmtree(file.parent)
     env['WAYFINDER_SKILLS'] = 'none'
