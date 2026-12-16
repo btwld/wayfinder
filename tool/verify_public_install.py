@@ -40,18 +40,23 @@ with tempfile.TemporaryDirectory(prefix='wayfinder-public-') as temporary:
     env['USERPROFILE' if os.name == 'nt' else 'HOME'] = str(work / 'home')
     if os.name == 'nt':
         system = Path(os.environ['SystemRoot']) / 'System32'
+        # The runtime calls Windows PowerShell to read and update the user
+        # PATH even when the installer itself runs in PowerShell 7.
+        windows_powershell = system / 'WindowsPowerShell/v1.0'
         if os.environ.get('WAYFINDER_POWERSHELL') == 'powershell':
             # Windows PowerShell 5.1 is the default shell on a fresh machine.
             # Drop the module path inherited from the PowerShell 7 step shell so
             # 5.1 loads its own built-in modules, as a user's terminal does.
-            powershell = str(system / 'WindowsPowerShell/v1.0/powershell.exe')
+            powershell = str(windows_powershell / 'powershell.exe')
             env = {key: value for key, value in env.items()
                    if key.upper() != 'PSMODULEPATH'}
         else:
             powershell = shutil.which('pwsh')
             if not powershell:
                 raise SystemExit('PowerShell 7 is required for this Windows check')
-        env['PATH'] = os.pathsep.join([str(system), str(Path(powershell).parent)])
+        env['PATH'] = os.pathsep.join([str(system), str(windows_powershell), str(Path(powershell).parent)])
+        if not shutil.which('powershell.exe', path=env['PATH']):
+            raise SystemExit('Windows PowerShell is required for native runtime activation')
         script = work / 'install.ps1'
         download_installer(script)
         # Run the script as the documented `irm ... | iex` command does.
