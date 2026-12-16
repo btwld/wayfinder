@@ -158,7 +158,7 @@ class NativeReleaseTest(unittest.TestCase):
             return tag
 
         with mock.patch.object(self.release, 'git', git), \
-                mock.patch.object(self.release, 'api', self.responses.__getitem__), \
+                mock.patch.object(self.release, 'run_api', self.responses.__getitem__), \
                 mock.patch.object(self.release, 'published_versions',
                                   return_value={self.version} if published else set()):
             return self.release.prepare(self.env)

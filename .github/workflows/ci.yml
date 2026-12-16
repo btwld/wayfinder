@@ -160,7 +160,7 @@ jobs:
         run: python3 tool/ci/verify-embeddings-closure.py
       - if: matrix.os == 'ubuntu-latest' && matrix.sdk == 'stable'
         name: Check release preflight without network or Dart execution
-        run: python3 -B -m unittest discover -s tool/ci -p test_release_preflight.py -v
+        run: python3 -B -m unittest discover -s tool/ci -p 'test_release*.py' -v
       - if: matrix.os == 'ubuntu-latest' && matrix.sdk == 'stable'
         name: Check change classification without network or Dart execution
         run: python3 -B -m unittest discover -s tool/ci -p test_classify_changes.py -v
@@ -404,7 +404,24 @@ jobs:
         if: matrix.sdk == 'stable' && runner.os != 'Windows'
         shell: bash
         working-directory: .
-        run: python tool/verify_installer.py build/wayfinder-*.tar.gz
+        run: |
+          archive=(build/wayfinder-*.tar.gz)
+          args=()
+          if [[ "$GITHUB_EVENT_NAME" == workflow_dispatch ]]; then
+            # Exercise a real Q8_0 upgrade and rollback before uploading the new build.
+            case "$RUNNER_OS-$RUNNER_ARCH" in
+              Linux-X64) digest=6af74fdea57ffbc11dd43cb73819902976be36a5946dec3816c95095b596d565 ;;
+              macOS-ARM64) digest=c4f6227bfbe4246c1dfee43cbd696db69746bfb91d3674557d1cbe49cb53081d ;;
+              *) exit 1 ;;
+            esac
+            file=$(basename "${archive[0]}")
+            legacy="$RUNNER_TEMP/$file"
+            curl --fail --location --retry 3 --proto '=https' \
+              "https://github.com/btwld/wayfinder/releases/download/wayfinder-v0.4.0/$file" -o "$legacy"
+            printf '%s  %s\n' "$digest" "$file" > "$legacy.sha256"
+            args=(--legacy-q8-archive "$legacy")
+          fi
+          python tool/verify_installer.py "${archive[@]}" "${args[@]}"
       - name: Verify Windows installation without Dart
         if: matrix.sdk == 'stable' && runner.os == 'Windows'
         shell: pwsh

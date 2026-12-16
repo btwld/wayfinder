@@ -75,7 +75,50 @@ a version bump therefore moves plugin users to the new skills, while
 runtime. Run the publication order below right after that merge, so the
 runtime ships with the skills.
 
-Publication order:
+## Stable application release
+
+Use the [release command](../../tool/ci/release.py) when the CLI is the only
+package changing. Publish changed libraries first using the order below.
+With Python 3.10 or newer, Git, stable Dart and a signed-in GitHub CLI that
+returns dispatch URLs, prepare the next stable version locally.
+
+```sh
+python3 -B tool/ci/release.py prepare 0.5.1
+```
+
+Substitute the chosen version throughout. Preparation checks that the CLI,
+runtime and plugin agree and that `# Unreleased` has release notes. Review
+the four changed files and merge the preparation PR. Use a clean checkout of
+that exact commit on `main` for the remaining steps.
+
+```sh
+python3 -B tool/ci/release.py verify 0.5.1
+```
+
+This optional rehearsal waits for push CI, checks the standalone hosted CLI
+and starts or reuses manual native CI. It stops before tagging. The hosted
+graph must have stable versions. Logs are under `.context/release/<commit>/`.
+Use the [read-only preflight](#release-preflight) to avoid starting CI.
+
+Once approved for both public channels, run the following command once.
+
+```sh
+python3 -B tool/ci/release.py publish 0.5.1
+```
+
+The command runs the same gates, pushes only the application tag with the
+maintainer's Git credentials and waits for the tag workflow and pub.dev.
+It supplies both CI run IDs to native distribution and checks the final
+GitHub release after all three public installers pass. Keep the terminal
+open. No additional publishing credential is stored in Actions.
+
+For a failed workflow, inspect the linked run and retry the failed step in
+Actions. For native CI rerun the entire matrix. For an expired artifact,
+start a new manual CI run. Run the same command again with the same version
+and commit. It reuses existing runs and never moves a tag. If `main` has
+advanced, stop and use [partial recovery](#partial-recovery).
+
+## Publication order
 
 Each package publication workflow first requires successful push/main source
 CI for the exact tagged commit. Passing PR candidate CI alone does not satisfy
@@ -209,6 +252,9 @@ pub.dev and does not start native distribution.
 2. In Actions, select **CI** and **Run workflow** on `main` at that commit.
    This run first checks the push result. Each platform tests retrieval,
    the relocated CLI and MCP server, and installation without Dart.
+   Linux and macOS also install the pinned 0.4.0 archive, update to the new
+   build and roll back. The test checks that the old Q8_0 index survives
+   the update and explicit reindexing restores search with F16.
    The `verify-archives` job validates the manifests and checksums and uploads
    one `wayfinder-distribution` artifact. Record this second run ID.
 3. After step 4 of the [publication order](#prepare-a-release), open
@@ -237,13 +283,12 @@ Homebrew is not a distribution channel. The release publishes no formula.
 Native GitHub publication and public installer verification are separate
 dependent jobs. A failed job can be retried without republishing packages or
 replacing release assets. Reruns verify existing
-release bytes and refuse to overwrite mismatches. The installer verification
-job uses local scripts with `WAYFINDER_VERSION`, so it exercises exactly the new
-version. **Verify public Wayfinder installation** runs on Ubuntu for installer
-changes and weekly. Pull requests, pushes, and the weekly run stay on Ubuntu.
-Dispatch **Verify public Wayfinder installation** and choose the macOS or
-Windows runner to smoke-test the published archives on those platforms; that
-choice is the only way those runners start. The **Installer scripts** workflow
+release bytes and refuse to overwrite mismatches. Distribution runs the local
+installers with `WAYFINDER_VERSION` pinned to the published version on Linux,
+macOS and Windows. Each job checks indexing, search and reuse of the index.
+The separate **Verify public Wayfinder installation** workflow runs on Ubuntu
+for installer changes and weekly. Dispatch it on macOS or Windows to check the
+published archives independently. The **Installer scripts** workflow
 checks Windows PowerShell 5.1 and PowerShell 7 on installer pull requests.
 
 # Partial recovery

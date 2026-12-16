@@ -1,54 +1,13 @@
 """Check both CI runs and select the verified artifact for a manual native release."""
-import json
 import os
 import re
 import subprocess
 import sys
 
-from publication import REPOSITORY, ROOT, git, published_versions, source_ci, workspace_packages
-
-
-NATIVE_JOBS = {
-    'native-retrieval (ubuntu-latest, stable)',
-    'native-retrieval (macos-15, stable)',
-    'native-retrieval (windows-2025, stable)',
-    'verify-archives',
-}
-
-
-def api(path):
-    return json.loads(subprocess.check_output(
-        ['gh', 'api', f'repos/{REPOSITORY}/actions/runs/{path}'], text=True))
-
-
-def verified_artifact(run_id, sha):
-    run = api(run_id)
-    if (str(run['id']) != run_id or run['repository']['full_name'] != REPOSITORY
-            or run['head_repository']['full_name'] != REPOSITORY
-            or run['path'] != '.github/workflows/ci.yml'
-            or run['event'] != 'workflow_dispatch' or run['head_branch'] != 'main'
-            or run['head_sha'] != sha or run['status'] != 'completed'
-            or run['conclusion'] != 'success'):
-        raise ValueError('Require successful manual CI on main at the tagged commit.')
-
-    # Never combine successful jobs from different attempts.
-    jobs = api(f"{run_id}/attempts/{run['run_attempt']}/jobs?per_page=100")['jobs']
-    passed = {job['name'] for job in jobs if job['conclusion'] == 'success'}
-    missing = NATIVE_JOBS - passed
-    if missing:
-        raise ValueError(f"Missing successful jobs: {', '.join(sorted(missing))}")
-
-    artifacts = api(f'{run_id}/artifacts?name=wayfinder-distribution')['artifacts']
-    if len(artifacts) != 1:
-        raise ValueError('Expected exactly one wayfinder-distribution artifact.')
-    artifact = artifacts[0]
-    if (type(artifact['id']) is not int or artifact['id'] <= 0
-            or artifact['name'] != 'wayfinder-distribution' or artifact['expired']
-            or artifact['workflow_run']['id'] != run['id']
-            or artifact['workflow_run']['head_sha'] != sha
-            or not re.fullmatch(r'sha256:[0-9a-f]{64}', artifact['digest'] or '')):
-        raise ValueError('Require an unexpired distribution from the verified run with a digest.')
-    return artifact['id']
+from publication import (
+    REPOSITORY, ROOT, git, published_versions, run_api, source_ci, verified_artifact,
+    workspace_packages,
+)
 
 
 def prepare(env):
@@ -66,10 +25,10 @@ def prepare(env):
             or git(ROOT, 'rev-list', '-n', '1', f'refs/tags/{tag}') != sha):
         raise ValueError(f'The checkout and {tag} must match the dispatch commit.')
 
-    gate = source_ci(api(source), sha)
+    gate = source_ci(run_api(source), sha)
     if gate.status != 'passed':
         raise ValueError(gate.message)
-    artifact_id = verified_artifact(native, sha)
+    artifact_id = verified_artifact(native, sha, run_api)
     if version not in published_versions('wayfinder_cli'):
         raise ValueError(f'Publish wayfinder_cli {version} on pub.dev first.')
     return version, artifact_id

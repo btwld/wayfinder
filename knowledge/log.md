@@ -1,5 +1,9 @@
 # Knowledge Log
 
+## 2026-12-16
+
+* **Update**: [Release Wayfinder](ways-of-working/release-wayfinder.md) Coordinate stable application releases, verify upgrades and rollback, and [check public installations on all three platforms](ways-of-working/ration-hosted-runners.md).
+
 ## 2026-12-15
 
 * **Update**: [Run explicit local operations from one CLI](architecture/run-explicit-local-operations.md) Record native activation, runtime retention and project recovery. Include disposable installer verification in [Release Wayfinder](ways-of-working/release-wayfinder.md#release-gates).
