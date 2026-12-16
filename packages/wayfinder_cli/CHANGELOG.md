@@ -1,4 +1,4 @@
-# Unreleased
+# 0.5.1
 
 - Native installers record successful activations and keep the current and
   previous working runtime. `wayfinder cleanup --dry-run` previews obsolete

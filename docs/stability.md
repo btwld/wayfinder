@@ -133,8 +133,8 @@ PowerShell 7 and Windows PowerShell 5.1 on installer pull requests; these are
 script and architecture-detection tests, not native artifact verification. The
 [public installer workflow](../.github/workflows/verify-public-install.yml)
 checks the currently published release on Linux automatically and supports
-manual macOS/Windows smoke tests. It does not establish that the prepared 0.5
-artifacts have been published or verified.
+manual macOS/Windows smoke tests. Each native distribution also installs the
+published version on all three platforms and checks search and index reuse.
 
 Other native combinations need their own verification before a prebuilt
 release is offered. Source SDK constraints do not provision native libraries

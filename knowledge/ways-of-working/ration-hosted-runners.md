@@ -44,11 +44,14 @@ Classification, the required check, and POSIX installer lint use
 `ubuntu-slim`. Package tests, native retrieval, `native-objectbox` and the `knowledge`
 job stay on `ubuntu-latest`.
 
-No pull request schedules a `macos-*` runner. macOS and Windows public-install
-coverage is the manual dispatch added in #170. The workflow selects that
-runner only for `workflow_dispatch`.
+No pull request schedules a `macos-*` runner. Each manual distribution checks
+the published version on Linux, macOS and Windows. The standalone public
+install workflow also accepts manual requests for one platform.
 
 # Rejected
+
+* Checking only Linux after publication left macOS and Windows downloads and
+  installer behavior untested until a maintainer dispatched extra workflows.
 
 * Pausing macOS and Windows native verification left no way to check all
   three new archives together before a release.

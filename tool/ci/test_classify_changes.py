@@ -368,7 +368,7 @@ class WorkflowContractTest(unittest.TestCase):
             encoding='utf-8')
         self.assertNotIn('macos', installer.casefold())
 
-    def test_distribution_stays_standard_ubuntu_without_pull_requests(self):
+    def test_only_manual_distribution_verifies_all_three_public_installs(self):
         text = (ROOT / '.github/workflows/distribute-wayfinder.yml').read_text(encoding='utf-8')
         self.assertIn('\n  workflow_dispatch:\n', text)
         self.assertNotIn('\n  push:', text)
@@ -391,7 +391,13 @@ class WorkflowContractTest(unittest.TestCase):
         self.assertNotIn('pull_request:', text)
         self.assertIn('cancel-in-progress: false', text)
         self.assertNotIn('ubuntu-slim', text)
-        self.assertNotIn('macos', text.casefold())
+        for section in (prepare, publish):
+            self.assertIn('runs-on: ubuntu-latest', section)
+        install = _job_section(text, 'verify-public-install:')
+        self.assertIn('needs: [prepare, publish-github]', install)
+        self.assertIn('os: [ubuntu-latest, macos-15, windows-2025]', install)
+        self.assertIn('runs-on: ${{ matrix.os }}', install)
+        self.assertIn('python tool/verify_public_install.py', install)
 
     def test_manual_native_verification_requires_main_ci_and_same_run_archives(self):
         ci = (ROOT / '.github/workflows/ci.yml').read_text(encoding='utf-8')
@@ -417,6 +423,8 @@ class WorkflowContractTest(unittest.TestCase):
                                  ('Windows-X64', 'windows-x64')]:
             self.assertIn(f'{runner}) platform={platform} ;;', native)
         upload = native.index('name: wayfinder-native-${{ runner.os }}-${{ runner.arch }}')
+        self.assertIn('wayfinder-v0.4.0/', native)
+        self.assertLess(native.index('--legacy-q8-archive'), upload)
         for command in ('python tool/verify_installer.py', './tool/verify_installer.ps1'):
             self.assertLess(native.index(command), upload)
         archives = _job_section(ci, 'verify-archives:')

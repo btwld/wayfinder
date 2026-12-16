@@ -190,6 +190,53 @@ def source_ci(run: dict, sha: str, repository: str = REPOSITORY) -> Gate:
     )
 
 
+NATIVE_JOBS = {
+    'native-retrieval (ubuntu-latest, stable)',
+    'native-retrieval (macos-15, stable)',
+    'native-retrieval (windows-2025, stable)',
+    'verify-archives',
+}
+
+
+def github_api(path):
+    return json.loads(subprocess.check_output(
+        ['gh', 'api', '--hostname', 'github.com', f'repos/{REPOSITORY}/{path}'], text=True))
+
+
+def run_api(path):
+    return github_api(f'actions/runs/{path}')
+
+
+def verified_artifact(run_id, sha, api=run_api):
+    run = api(run_id)
+    if (str(run['id']) != run_id or run['repository']['full_name'] != REPOSITORY
+            or run['head_repository']['full_name'] != REPOSITORY
+            or run['path'] != '.github/workflows/ci.yml'
+            or run['event'] != 'workflow_dispatch' or run['head_branch'] != 'main'
+            or run['head_sha'] != sha or run['status'] != 'completed'
+            or run['conclusion'] != 'success'):
+        raise ValueError('Require successful manual CI on main at the tagged commit.')
+
+    # Never combine successful jobs from different attempts.
+    jobs = api(f"{run_id}/attempts/{run['run_attempt']}/jobs?per_page=100")['jobs']
+    passed = {job['name'] for job in jobs if job['conclusion'] == 'success'}
+    missing = NATIVE_JOBS - passed
+    if missing:
+        raise ValueError(f"Missing successful jobs: {', '.join(sorted(missing))}")
+
+    artifacts = api(f'{run_id}/artifacts?name=wayfinder-distribution')['artifacts']
+    if len(artifacts) != 1:
+        raise ValueError('Expected exactly one wayfinder-distribution artifact.')
+    artifact = artifacts[0]
+    if (type(artifact['id']) is not int or artifact['id'] <= 0
+            or artifact['name'] != 'wayfinder-distribution' or artifact['expired']
+            or artifact['workflow_run']['id'] != run['id']
+            or artifact['workflow_run']['head_sha'] != sha
+            or not re.fullmatch(r'sha256:[0-9a-f]{64}', artifact['digest'] or '')):
+        raise ValueError('Require an unexpired distribution from the verified run with a digest.')
+    return artifact['id']
+
+
 def hosted_dependencies(versions: dict[str, str], published) -> Gate:
     missing = missing_siblings(versions, published)
     if missing:
