@@ -62,15 +62,18 @@ verify_contents() {
 mkdir -p "$runtime_root" "$install_dir"
 # Keep the spelling passed to the Dart manager canonical, including macOS
 # temporary directories whose system path starts at /private/var.
-[ ! -L "$runtime_root" ] && [ ! -L "$install_dir" ] || fail 'Installation directories cannot be links.'
+if [ -L "$runtime_root" ] || [ -L "$install_dir" ]; then
+  fail 'Installation directories cannot be links.'
+fi
 original_root="$runtime_root"
 runtime_root="$(cd "$runtime_root" && pwd -P)"
 install_dir="$(cd "$install_dir" && pwd -P)"
 target="$install_dir/wayfinder"
 check_target() {
   if [ -e "$target" ] || [ -L "$target" ]; then
-    [ -L "$target" ] && [ ! -d "$target" ] ||
+    if [ ! -L "$target" ] || [ -d "$target" ]; then
       fail "$target already exists; choose another WAYFINDER_INSTALL_DIR."
+    fi
     case "$(readlink "$target")" in
       "$runtime_root"/*/bin/wayfinder|"$original_root"/*/bin/wayfinder) ;;
       *) fail "$target belongs to another installation; choose another WAYFINDER_INSTALL_DIR." ;;
