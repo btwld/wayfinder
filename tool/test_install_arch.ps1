@@ -20,7 +20,9 @@ $OriginalProcess = $env:PROCESSOR_ARCHITECTURE
 New-Item -ItemType Directory $TestRoot | Out-Null
 # Nothing here reaches an installation, but no case may depend on the host's
 # LOCALAPPDATA to clear the caller-input checks that precede the version check.
-$env:WAYFINDER_INSTALL_ROOT = Join-Path $TestRoot 'runtime'
+$env:WAYFINDER_INSTALL_ROOT = if ($IsLinux -or $IsMacOS) {
+    'C:\WayfinderArchitectureProbe'
+} else { Join-Path $TestRoot 'runtime' }
 
 # Returns the message install.ps1 fails with, or '' when it does not fail.
 function Get-Refusal {

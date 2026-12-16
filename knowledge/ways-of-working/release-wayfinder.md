@@ -176,7 +176,9 @@ not this necessarily blocked release-stage command while its own run is pending.
 ## Release gates
 
 Run contributor checks, native builds and the CLI/MCP installer checks before
-tagging. `wayfinder update` offers only stable `wayfinder-v` releases, so
+tagging. Test activation order, cleanup previews and rollback in disposable
+installations. Native archives carry both installers so a managed runtime can
+pin an older release while keeping the same activation protocol. `wayfinder update` offers only stable `wayfinder-v` releases, so
 a suffixed prerelease never reaches it.
 The public installers install GitHub's latest release, so publishing a stable
 release makes it the default at once; verify before dispatching. Only

@@ -58,8 +58,14 @@ if ($Skills -notin @('all', 'claude', 'agents', 'none')) {
 $RuntimeRoot = if ($env:WAYFINDER_INSTALL_ROOT) { $env:WAYFINDER_INSTALL_ROOT } else {
     Join-Path $env:LOCALAPPDATA 'WayfinderRuntime'
 }
-if (-not [System.IO.Path]::IsPathRooted($RuntimeRoot)) {
-    throw 'WAYFINDER_INSTALL_ROOT must be an absolute path.'
+if ($RuntimeRoot -notmatch '^[A-Za-z]:[\\/]' -or $RuntimeRoot.Contains(';')) {
+    throw 'WAYFINDER_INSTALL_ROOT must be an absolute path on a local drive.'
+}
+if (Test-Path -LiteralPath $RuntimeRoot) {
+    $RootItem = Get-Item -LiteralPath $RuntimeRoot -Force
+    if (-not $RootItem.PSIsContainer -or ($RootItem.Attributes -band [IO.FileAttributes]::ReparsePoint)) {
+        throw 'The installation root cannot be a link or junction.'
+    }
 }
 # The default is the newest stable Wayfinder release. WAYFINDER_VERSION selects
 # another published release; CI and `wayfinder update` use it to pin a version.
@@ -121,26 +127,51 @@ try {
     if ($LASTEXITCODE -ne 0 -or $Actual -ne "wayfinder $WayfinderVersion") {
         throw 'Unexpected application version.'
     }
-    $Destination = Join-Path $RuntimeRoot ($WayfinderVersion + '-' + [guid]::NewGuid().ToString('N'))
-    Move-Item $Bundle $Destination
+    $StageName = Split-Path $Stage -Leaf
+    $Id = "$WayfinderVersion-$StageName"
+    $Destination = Join-Path $RuntimeRoot $Id
     $Bin = Join-Path $Destination 'bin'
-    # Windows PowerShell and PowerShell 7 default to different encodings.
     $PreviousFile = Join-Path $RuntimeRoot 'installed-bin.txt'
     $Previous = if (Test-Path $PreviousFile) { (Get-Content $PreviousFile -Raw -Encoding UTF8).Trim() } else { '' }
-    $UserPath = [Environment]::GetEnvironmentVariable('PATH', 'User')
-    $Entries = @($UserPath -split ';' | Where-Object { $_ -and $_ -ne $Previous -and $_ -ne $Bin })
-    [Environment]::SetEnvironmentVariable('PATH', (@($Bin) + $Entries) -join ';', 'User')
-    $env:PATH = (@($Bin) + @($env:PATH -split ';' | Where-Object { $_ -and $_ -ne $Previous })) -join ';'
-    Set-Content $PreviousFile $Bin -Encoding UTF8
-    Write-Host "Installed Wayfinder $WayfinderVersion. Open a new terminal to refresh PATH."
-    # Agent skills ship with releases that bundle them. A skills failure never
-    # undoes the installed runtime.
-    if ($Skills -ne 'none' -and (Test-Path (Join-Path $Destination 'skills'))) {
-        & (Join-Path $Bin 'wayfinder.exe') skills install "--agent=$Skills"
-        if ($LASTEXITCODE -ne 0) {
-            Write-Warning 'Skills were not installed; run wayfinder skills install.'
+    $Manager = $env:WAYFINDER_RUNTIME_MANAGER
+    if (Test-Path (Join-Path $Bundle 'install/runtime-protocol')) {
+        $ManagerRoot = Join-Path $Stage 'manager'
+        New-Item -ItemType Directory $ManagerRoot | Out-Null
+        Copy-Item -Recurse (Join-Path $Bundle 'bin'), (Join-Path $Bundle 'lib') $ManagerRoot
+        $Manager = Join-Path $ManagerRoot 'bin/wayfinder.exe'
+    } elseif (-not $Manager -and $Previous) {
+        $PreviousRuntime = Split-Path $Previous -Parent
+        if ((Split-Path $Previous -Leaf) -eq 'bin' -and
+            [IO.Path]::GetFullPath((Split-Path $PreviousRuntime -Parent)).TrimEnd('\') -eq
+            [IO.Path]::GetFullPath($RuntimeRoot).TrimEnd('\') -and
+            (Test-Path -LiteralPath (Join-Path $PreviousRuntime 'install/runtime-protocol'))) {
+            $Manager = Join-Path $Previous 'wayfinder.exe'
         }
     }
+    if ($Manager) {
+        & $Manager --activate-runtime $RuntimeRoot $StageName $Id $Skills
+        if ($LASTEXITCODE -ne 0) { throw 'Could not activate the runtime.' }
+        # Use the canonical directory spelling recorded by the manager.
+        if (Test-Path $PreviousFile) { $Bin = (Get-Content $PreviousFile -Raw -Encoding UTF8).Trim() }
+    } else {
+        # Compatibility with already-published archives.
+        if (Test-Path (Join-Path $RuntimeRoot '.wayfinder-activations.json')) {
+            throw 'Use wayfinder update --version from a retained managed runtime to install this older release.'
+        }
+        Move-Item $Bundle $Destination
+        $UserPath = [Environment]::GetEnvironmentVariable('PATH', 'User')
+        $Entries = @($UserPath -split ';' | Where-Object { $_ -and $_ -ne $Previous -and $_ -ne $Bin })
+        [Environment]::SetEnvironmentVariable('PATH', (@($Bin) + $Entries) -join ';', 'User')
+        Set-Content $PreviousFile $Bin -Encoding UTF8
+        if ($Skills -ne 'none' -and (Test-Path (Join-Path $Destination 'skills'))) {
+            & (Join-Path $Bin 'wayfinder.exe') skills install "--agent=$Skills"
+            if ($LASTEXITCODE -ne 0) {
+                Write-Warning 'Skills were not installed. Run wayfinder skills install.'
+            }
+        }
+    }
+    $env:PATH = (@($Bin) + @($env:PATH -split ';' | Where-Object { $_ -and $_ -ne $Previous -and $_ -ne $Bin })) -join ';'
+    Write-Host "Installed Wayfinder $WayfinderVersion. Open a new terminal to refresh PATH."
 } finally {
     Remove-Item $Stage -Recurse -Force -ErrorAction SilentlyContinue
 }

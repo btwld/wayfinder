@@ -38,9 +38,10 @@ before we provide a prebuilt release.
 
 Each installer verifies the archive SHA-256 and all bundled file checksums before
 switching commands. Reinstalling repairs missing assets and preserves saved
-indexes. Previous runtime directories remain available for running processes;
-they may be deleted after those processes have stopped. These checksums detect
-corrupt downloads; they are not a claim of code signing or notarization.
+indexes. Archive and file checksums detect corrupt downloads.
+
+Keep the runtime root on a local disk in a directory dedicated to the runtime.
+The command directory and Wayfinder application data use separate paths.
 
 ## Homebrew
 
@@ -182,8 +183,9 @@ independently in [okf#43](https://github.com/btwld/okf/issues/43).
 
 Run `wayfinder update` to install the newest release and refresh the skills and
 plugin. `wayfinder update --check` only reports the latest stable release.
-Use `--version` separately for an explicit installation. A Homebrew installation is told
-to reinstall with the script, and a Dart installation prints its upgrade command. Interactive commands mention a newer release
+Use `--version=<version>` to reinstall a specific release, including an older
+one. A Homebrew installation is told to reinstall with the script, and a Dart
+installation prints its upgrade command. Interactive commands mention a newer release
 at most once a day, using one GitHub Releases API request that sends no bundle
 content. It never runs for MCP, CI or non-terminal use; set
 `WAYFINDER_NO_UPDATE_CHECK=1` to disable it everywhere.
@@ -194,6 +196,59 @@ Restart Claude Code to use the updated executable. An upgrade keeps index data
 separate from runtime files. `WAYFINDER_DATA_DIR` selects an explicit data root;
 model environment overrides are described in the
 [CLI package guide](https://pub.dev/packages/wayfinder_cli).
+
+### Clean up old native runtimes
+
+```sh
+wayfinder cleanup --dry-run
+wayfinder cleanup
+```
+
+The preview shows candidates, reasons for retention and estimated file bytes.
+After switching the command, the installer applies the same checks. It keeps
+the active target and the preceding complete runtime in activation order.
+Other runtimes need a successful activation record, intact release files and
+an idle process lease before removal. A running MCP server keeps its runtime
+until it exits. Restart agents and run cleanup again to reclaim that space.
+
+Earlier installers left no ownership record and their binaries hold no
+process lease. Their directories stay in place, including a legacy release
+installed during an explicit downgrade. Cleanup also leaves unrecognized
+directories, interrupted installs, modified bundles, redirected paths and
+failed removals in place. It reports any partially removed directory by
+its `.retired-…` name. This command only operates on native runtime files.
+Profile mirror previews use `wayfinder prune --dry-run`. Saved indexes and
+separately cached models stay in application data.
+
+### Roll back or repair
+
+Run `wayfinder cleanup --dry-run` to see the previous working runtime's path.
+To use it immediately, run its `bin/wayfinder` (or `bin\wayfinder.exe` on
+Windows) by absolute path. To switch the installed command back, run
+`wayfinder update --version=<previous-version>` from the current managed
+runtime. This downloads and verifies the selected release before switching.
+If the active command cannot start, run the current public installer again
+with `WAYFINDER_VERSION` set to a working published version, and with the
+same install root and command directory. Once the command works, restart
+MCP hosts and open a new Windows terminal.
+
+### Recover a project's index and Profiles
+
+After installing, Wayfinder checks saved indexes for the configured project
+in the current directory. To choose one bundle, run
+`wayfinder update --bundle <path>` when updating. You can inspect an index at
+any time with `wayfinder status <bundle>`. A missing index means the active
+model and storage configuration found no snapshot. A stale index reflects
+earlier source contents. An incompatible index cannot be read by this
+runtime. For any of those states, run `wayfinder index <bundle>` explicitly.
+A current index needs no rebuild.
+
+The change from Arctic XS Q8_0 to F16 uses a different index key and leaves
+the older snapshot in place. Unset a Q8_0 model override or point it at the
+verified F16 model before reindexing. To migrate a format 2 Profile, update
+the Profile source and all pinned parent references to format 3, then run
+`wayfinder upgrade` in the project and commit the new lock and Profile skills.
+Runtime updates leave these project files untouched.
 
 If a command is missing, check its installation directory is on the `PATH` used
 to launch your terminal or Claude Code. If an asset is missing, rerun the complete

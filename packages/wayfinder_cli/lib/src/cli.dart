@@ -14,6 +14,7 @@ import 'agent_setup.dart';
 import 'mcp_server.dart';
 import 'messages.dart';
 import 'native_runtime.dart';
+import 'runtime_installation.dart';
 import 'update.dart';
 import 'version.dart';
 
@@ -195,6 +196,7 @@ class WayfinderCli {
           'query',
           'lookup',
           'prune',
+          'cleanup',
           'update',
           'session-context',
         }.contains(command)) {
@@ -452,6 +454,17 @@ class WayfinderCli {
         ),
     );
     parser.addCommand(
+      'cleanup',
+      ArgParser()
+        ..addFlag('help', abbr: 'h', negatable: false)
+        ..addFlag(
+          'dry-run',
+          negatable: false,
+          help:
+              'Show eligible and retained runtimes without removing anything.',
+        ),
+    );
+    parser.addCommand(
       'update',
       ArgParser()
         ..addFlag('help', abbr: 'h', negatable: false)
@@ -461,7 +474,14 @@ class WayfinderCli {
           help:
               'Only report whether a newer release exists. Cannot be combined with --version.',
         )
-        ..addOption('version', help: 'Install this published version.'),
+        ..addOption(
+          'version',
+          help: 'Install or repair this published version.',
+        )
+        ..addOption(
+          'bundle',
+          help: 'Check the saved index for this bundle after installing.',
+        ),
     );
     String? structuredOutput;
     String message;
@@ -490,6 +510,7 @@ class WayfinderCli {
           '  skills <install|status|remove>\n'
           '                             Manage the agent skills for this runtime\n'
           '  setup [<project>]          Configure the MCP server in .mcp.json\n'
+          '  cleanup [--dry-run]        Remove obsolete installer-managed runtimes\n'
           '  update [--check]           Upgrade Wayfinder and its agent skills\n\n'
           'Run wayfinder <command> --help for options.',
         );
@@ -499,7 +520,7 @@ class WayfinderCli {
       if (command == null || options.rest.isNotEmpty) {
         throw const WayfinderException(
           'usage',
-          'Choose validate, index, status, search, query, lookup, graph, get, upgrade, prune, mcp, skills, setup or '
+          'Choose validate, index, status, search, query, lookup, graph, get, upgrade, prune, cleanup, mcp, skills, setup or '
               'update. Run wayfinder --help.',
         );
       }
@@ -612,6 +633,26 @@ class WayfinderCli {
         };
         return 0;
       }
+      if (name == 'cleanup') {
+        if (command.flag('help')) {
+          _out(
+            'Usage: wayfinder cleanup [--dry-run]\n\n'
+            'Keep the active and previous working native runtimes.\n\n'
+            '${parser.commands[name]!.usage}',
+          );
+          return 0;
+        }
+        if (command.rest.isNotEmpty) {
+          throw const WayfinderException(
+            'usage',
+            'cleanup accepts no arguments.',
+          );
+        }
+        await RuntimeInstallation.running(
+          _out,
+        ).cleanup(dryRun: command.flag('dry-run'));
+        return 0;
+      }
       if (name == 'update') {
         if (command.flag('help')) {
           _out(
@@ -639,6 +680,16 @@ class WayfinderCli {
         await updater.run(
           check: command.flag('check'),
           version: command.option('version'),
+          bundle: switch (command.option('bundle')) {
+            final String bundle when bundle.trim().isNotEmpty => _resolvePath(
+              bundle,
+            ),
+            null => null,
+            _ => throw const WayfinderException(
+              'usage',
+              '--bundle must be a bundle path.',
+            ),
+          },
         );
         return 0;
       }
@@ -1235,6 +1286,71 @@ class WayfinderCli {
     }
     return 0;
   }
+
+  /// Inspect an explicit bundle or the caller's configured project after
+  /// switching runtimes. Uses the same status and Profile inspection paths
+  /// as the CLI, with no model load or project writes.
+  Future<void> runtimeRecovery(String? bundle) async {
+    WayfinderProject? project;
+    try {
+      project = await WayfinderProject.discover(
+        bundle == null ? _workingDirectory : Directory(_resolvePath(bundle)),
+        searchAncestors: true,
+      );
+    } on WayfinderException catch (error) {
+      if (error.code != 'bundles-missing') {
+        _err('Project could not be discovered: ${error.message}');
+      }
+    }
+    final selected = bundle == null
+        ? (project?.config == null ? const <ProjectBundle>[] : project!.bundles)
+        : [_explicitBundle(bundle)];
+    if (selected.isEmpty) return;
+    final knowledge = _knowledge();
+    try {
+      for (final target in selected) {
+        try {
+          final report = _indexStatus(await knowledge.verify(target));
+          final state = report['status'];
+          final reason = report['reason'];
+          _out(
+            'Index for ${_safe(target.root)}: $state.${reason == null ? '' : ' $reason'}',
+          );
+          if (state != 'current' && state != 'refreshing') {
+            _out(
+              'To build or refresh this index, run wayfinder index ${_shellPath(target.root)}.',
+            );
+          }
+        } on WayfinderException catch (error) {
+          _err(
+            'Could not check the index for ${_safe(target.root)}: ${error.message}',
+          );
+        }
+      }
+    } finally {
+      await knowledge.dispose();
+    }
+    if (project?.config != null) {
+      final status = await _profileResolver().status(project!.root);
+      if (status.bindings.any(
+        (binding) =>
+            binding.diagnostic?.message.contains(
+              'package format 2 is not supported',
+            ) ??
+            false,
+      )) {
+        _out(
+          'This project has a locked Profile in format 2. Migrate the Profile '
+          'and all parents to format 3, update the binding and pinned '
+          'parent references, then run wayfinder upgrade ${_shellPath(project.root)}.',
+        );
+      }
+    }
+  }
+
+  static String _shellPath(String path) => Platform.isWindows
+      ? "'${_safe(path).replaceAll("'", "''")}'"
+      : "'${_safe(path).replaceAll("'", "'\\''")}'";
 
   String _resolvePath(String path) => p.isAbsolute(path)
       ? path
