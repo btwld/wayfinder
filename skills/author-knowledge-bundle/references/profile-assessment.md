@@ -5,12 +5,13 @@ Each installed Profile skill owns the checks, force and escalation cases.
 
 ## Collect automated validation
 
-Run validation over the whole bundle. Prefer an installed
-`wayfinder validate knowledge --output json`;
-`dart run wayfinder_cli:wayfinder validate knowledge --output json` works
+Validate the entire selected bundle. Use the matching MCP `validate` result
+(select by `bundles[].path` in project mode), or run the installed CLI with
+`wayfinder validate <bundle> --output json`. The command
+`dart run wayfinder_cli:wayfinder validate <bundle> --output json` works
 when the repository has that Dart dependency. Reuse a result already
-collected for the same unchanged tree, and rerun after repairs. If neither
-command is available, record `NOT RUN` and the reason.
+collected for the same unchanged tree, and rerun after repairs. If validation
+is unavailable, record `NOT RUN` and the reason.
 
 Record the OKF result, the Profile findings, the summary entries the
 Profile reports as notes (`profile.summary`), the diagnostics, and the gate.
@@ -35,7 +36,7 @@ bundle. A Profile's review map may say more about scope.
 ## Decide the outcome
 
 Complete the review yourself when the context is present and every judgment
-is clear. Fix clear defects within the requested scope, then review again.
+is clear. For requested repairs, fix clear defects in scope and review again.
 Use `NEEDS HUMAN` for an ambiguous required check, an apparent conflict
 between a Profile and OKF, missing external context, a proposed exception,
 or any escalation case a Profile's review map names. When a review finds

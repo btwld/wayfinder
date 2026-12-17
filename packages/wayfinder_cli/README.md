@@ -346,6 +346,34 @@ the advertised nonblank query, 1–100 limit and closed-object constraints.
 See [Serve MCP over the CLI's services](../../knowledge/architecture/serve-mcp-over-shared-services.md) for the MCP adapter's
 decision rationale.
 
+### Skills over MCP
+
+A complete native runtime also serves the five generic Wayfinder skills over
+the [MCP Skills extension (SEP-2640, beta)](https://skills.extensions.modelcontextprotocol.io/specification/beta/skills).
+Both project and single-bundle servers offer the same catalog. No model,
+index or project configuration is needed to discover it.
+
+1. Check `server/discover` for `capabilities.extensions["io.modelcontextprotocol/skills"]`
+   and `resources`. Use MCP 2026-07-28 request metadata.
+2. Use `skills/list` for the catalog or `skills/get` with the full entry URI,
+   such as `skill://wayfinder/use-wayfinder/SKILL.md`. Each entry gives the
+   frontmatter, byte sizes and SHA-256 digests. The family fits on one page.
+3. Review and approve each skill in the host. Read the selected instructions
+   and supporting files via `resources/read` as needed. Verify bytes against
+   the manifest and keep approvals separate for each server and skill.
+   For example, the operations reference is
+   `skill://wayfinder/use-wayfinder/references/operations.md`.
+
+The server snapshots the bundled files on startup. Restart after updating.
+Only the shipped files are addressable. Project files, installed Profile
+skills and user skill directories stay outside this catalog. Loading guidance
+grants no additional tools or write access.
+
+Hosts without the extension can use ordinary MCP resources or the installed
+skills. Reading a resource alone does not activate a skill. If the runtime
+lacks a complete skill family (including Dart-only installs), the five tools
+remain available. Use the native bundle for MCP skill discovery.
+
 ## Agent skills, project setup and updates
 
 ```bash

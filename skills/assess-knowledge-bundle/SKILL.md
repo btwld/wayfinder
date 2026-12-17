@@ -1,33 +1,32 @@
 ---
 name: assess-knowledge-bundle
-description: Run a deliberate whole-bundle Profile assessment of knowledge/, automated validation plus every judgment check of each Profile in the bundle's chain, and emit the standard Profile Review Report. Use for audits, adoption checks, and structural reorganizations.
+description: Audit an entire OKF bundle against its Wayfinder Profile chain and produce a Profile Review Report. Use on request for a whole-bundle review, migration assessment or adoption check.
 disable-model-invocation: true
 ---
 
-# Assess Knowledge Bundle
+# Assess a knowledge bundle
 
-A complete Profile assessment of the bundle at `knowledge/`, at whole-bundle
-scope. The rules are not restated here. This skill is an entry point into the
-`author-knowledge-bundle` skill's assessment reference, which owns Profile
-Review for both scopes. If the user names another configured bundle, assess
-that whole bundle with its own binding rather than assuming it inherits
-`knowledge/`.
+Identify the requested bundle and revision. For several bundles, assess each
+against its own binding and report each outcome separately. Keep an audit
+read-only unless the user also requested repairs.
 
-## Process
+1. Collect `validate` from the matching MCP server or run
+   `wayfinder validate <bundle> --output json`. In project mode select by
+   `bundles[].path`. Record OKF, Profile state and findings, diagnostics,
+   summary and gate. Preserve an incomplete result.
+2. Use the [shared assessment](../author-knowledge-bundle/references/profile-assessment.md)
+   and [Profile chain](../author-knowledge-bundle/SKILL.md#load-the-profile-chain)
+   guidance. Use the installed skill family if available. For server
+   skills, load `author-knowledge-bundle` from that server with host approval
+   before reading its references. The project's installed Profile skills
+   supply the judgment checks.
+3. Review every concept and each applicable review-map check, root first.
+   Read the guidance each check names. Record inaccessible files and skipped
+   checks. A passing validator alone cannot complete the assessment.
+4. Return the Profile Review Report in the interaction or PR. If the chain
+   cannot be selected, report `NEEDS HUMAN` with the missing context. If
+   repairs were authorized, rerun validation and reassess the changed tree.
 
-1. Collect automated validation with the command selection in the shared
-   [assessment reference](../author-knowledge-bundle/references/profile-assessment.md).
-   Record the OKF result, the Profile findings, the diagnostics, and the gate,
-   even when no Profile can be selected. When the CLI is unavailable, record
-   `NOT RUN` with the reason.
-2. Load the skill of each Profile in `profile.chain`, root first, per
-   [Load the Profile chain](../author-knowledge-bundle/SKILL.md#load-the-profile-chain).
-   Do not modify the binding. If no Profile can be selected, skip step 3 and
-   still complete step 4 with `Outcome: NEEDS HUMAN`.
-3. Follow the assessment reference with **Scope: whole bundle**: every
-   concept, and every check of every Profile skill's review map. Read the
-   guidance each check links to as you judge it.
-4. Emit the Profile Review Report in the interaction or pull request, never as
-   a certificate inside the bundle. Fix clear defects within the requested
-   scope and re-assess. A read-only assessment reports defects without
-   editing. Escalate with `NEEDS HUMAN` per the assessment reference.
+If the shared reference is unavailable, report the scope, gate, evidence,
+checks you could perform and what prevented a full review. Never issue a
+passing review based on partial access.

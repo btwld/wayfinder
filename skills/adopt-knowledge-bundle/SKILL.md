@@ -1,6 +1,6 @@
 ---
 name: adopt-knowledge-bundle
-description: Initialize the knowledge bundle in this repository. Bind it to a Profile in wayfinder.json, install that Profile's skill with wayfinder get, seed the selected bundle, and write the AGENTS.md blocks that point agents into the bundle. Use for each new bundle.
+description: Set up a new Wayfinder bundle or bind an existing unbound one to a chosen Profile. Use on request to seed OKF files, install locked Profile skills and route project agents.
 disable-model-invocation: true
 ---
 
@@ -11,23 +11,28 @@ The default is `knowledge`. Bind that directory to the user's Profile and
 route agents to it. The Profile's skill supplies seed conventions;
 `author-knowledge-bundle` governs later writes.
 
-Inspect existing state and apply authorized changes. Ask only about unresolved
-choices, conflicting instructions or work outside scope. Hosts can use the
-adoption library; [SEEDING.md](./SEEDING.md) documents its generic seed.
+Work in the selected project with authorized file and CLI access. Wayfinder
+MCP can inspect an existing bundle but cannot bind, install, seed or edit it.
+With only MCP access, return the proposed changes and unverified steps.
+Hosts can use the adoption library or follow [SEEDING.md](./SEEDING.md).
 
 ## 1. Explore
 
 - Inspect the bundle and root `wayfinder.json`. Validate existing bundles with
   `wayfinder validate <bundle> --output json`; report the chain or diagnostic.
-  Preserve their content. Changing a Profile/release is migration, not adoption.
+  Preserve content and unrelated bindings. If already bound, identify what is
+  missing before writing. Changing a Profile or release needs a migration.
 - Inspect `AGENTS.md` for `### Knowledge bundle`/`### Wayfinder`. Fold an older
-  duplicated `## Documentation` block into the bundle block.
+  duplicated `## Documentation` block into the bundle block only if it
+  covers the same guidance.
 - Check whether root `CLAUDE.md` imports `@AGENTS.md`.
 
 ## 2. Choose the Profile
 
-Use the user's Profile id and Git source (`git`, `ref`, `path`). Ask for missing
-choices; never select a Profile on their behalf.
+Reuse the user's Profile id and Git source (`git`, `ref`, `path`). Ask only
+for unresolved choices. A `wayfinder/profile-unsupported` diagnostic on
+format 2 calls for a compatible release or a separate format 3 migration.
+Preserve the existing pin until the migration is authorized.
 
 ## 3. Bind and install
 
@@ -54,12 +59,13 @@ Add/update [the instruction blocks](./SEEDING.md#agent-instructions) under
 `## Agent skills` in `AGENTS.md`. Use the selected path in the blocks and add
 the Profile's instructions. Preserve user edits and avoid duplicate blocks. `CLAUDE.md` imports `@AGENTS.md`.
 
-Choose the setup that matches the intended MCP scope.
+Keep working MCP settings. When setup is requested, choose the intended scope.
+Install Git hooks only when wanted. Without hooks, index explicitly after edits.
 
-- For `knowledge/` at the Git root, run `wayfinder setup --hooks`.
+- For `knowledge/` at the Git root, run `wayfinder setup` and optionally add `--hooks`.
 - For a custom layout with project-wide MCP, run `wayfinder setup`, then
   `wayfinder index <bundle>` after edits. Default hooks target `knowledge/`.
-- Only for single-bundle MCP, use `wayfinder setup --bundle=<bundle> --hooks`
+- Only for single-bundle MCP, use `wayfinder setup --bundle=<bundle>` with optional `--hooks`
   at the Git root. This selects the same bundle for the server and Git hooks.
 
 Review changes to `.mcp.json` and any generated hooks. Preserve existing
@@ -68,11 +74,12 @@ If other docs remain, say which home governs which material.
 
 ## 6. Validate and review
 
-For concepts under generated-index rules, run `wayfinder validate <bundle> --fix`;
-then require a passing whole-bundle validation and the
+For generated indexes, run `wayfinder validate <bundle> --fix`.
+Then require a passing whole-bundle validation and the
 [Profile assessment](../author-knowledge-bundle/references/profile-assessment.md)
-with **Scope: whole bundle**. Repair clear seed defects; report unrelated existing
-defects without expanding into migration.
+with **Scope: whole bundle**. For MCP, load `author-knowledge-bundle` by
+name from this server before reading its assessment reference. Repair clear
+seed defects and report unrelated existing defects separately.
 
 ## 7. Report
 
