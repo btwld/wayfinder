@@ -2,6 +2,14 @@
 
 ## Choose the interface
 
+The native MCP server offers generic skills to clients supporting MCP Skills.
+Use the client's skill picker and approval flow. Load a sibling by its own
+name and origin before reading its references. References within this skill
+are relative to its directory. Standalone resource reads do not activate
+skills. On other clients, use the installed skill family. Check the CLI
+version with `wayfinder --version` and copies with `wayfinder skills status`.
+The project supplies its own Profile skills through `wayfinder get`.
+
 Prefer Wayfinder MCP `search`, `index`, `validate`, `query` and `graph` (usually
 `mcp__wayfinder__` or `mcp__plugin_wayfinder_wayfinder__`). Default launches discover
 configured `applies_to` bundles or `knowledge/`; explicit launch paths or
@@ -31,7 +39,9 @@ Use `--bundle <folder-name>` to filter; explicit paths still select one bundle:
 ```sh
 wayfinder validate <bundle> [--config=wayfinder.json] [--fix] [--output=json|sarif]
 wayfinder graph <bundle> [--output=json|mermaid|dot] [--type TYPE] [--path-prefix PREFIX] [--resolution STATE]
-wayfinder index [<bundle>] [--bundle NAME] [--output=json]
+wayfinder lookup [<bundle>] "<identifier>" [--cell] [--limit N] [--output=json]
+wayfinder status <bundle> [--output=json]
+wayfinder index [<bundle>] [--bundle NAME] [--progress] [--output=json]
 wayfinder search [<bundle>] "<one quoted query>" [--bundle NAME] [--limit N] [--output=json]
 ```
 
@@ -46,6 +56,12 @@ notice. Passages from files edited since are marked `source changed` (JSON
 files directly before citing them, or search again once the index finishes.
 Explicit paths preserve the single-bundle JSON shape. Do not combine a path and
 `--bundle`.
+
+CLI `lookup` checks live concepts without the model. Default matching uses a
+whole case-sensitive identifier. `--cell` matches a complete trimmed body cell
+in a top-level Markdown table. The default is 20 lines, maximum 100. Narrow by
+bundle or `--status` when `has_more` is true. For long indexing jobs use
+`--progress` to follow progress on stderr.
 
 For **graph**, `--type`, `--path-prefix` and `--resolution` are repeatable and match the MCP
 `types`, `path_prefixes` and `resolutions` filters.
@@ -63,7 +79,7 @@ JSON-RPC `-32602`. Pass exactly one of `query` or `saved`.
 Run validation before saying a bundle conforms, and after editing one.
 `validate` uses the current lock. It may restore missing package snapshots
 from locally available Git objects. It never fetches or rewrites the lock.
-Only `--fix` can change the bundle. When a rule in the
+Only CLI validation with `--fix` can change the bundle. When a rule in the
 selected chain uses `matches-generated`, it first writes okf's generated
 indexes, then validates. Otherwise it writes nothing and reports
 `wayfinder/fix-not-applied`, as it does for a bundle with no selected
@@ -71,8 +87,9 @@ Profile or one OKF rejects. A fix that writes takes okf's bundle lock and
 leaves `.okf.lock` at the bundle root; it is not knowledge, so keep it out of
 commits and expect the project's `.gitignore` to list it. A bundle with no `wayfinder.json` above it
 reports `wayfinder/config-missing`. A missing or stale lock still leaves an
-independent OKF result; run `wayfinder get` to resolve the declared source, or
-`wayfinder upgrade` only when intentionally advancing a mutable ref.
+independent OKF result. For a read-only check, report the diagnostic.
+When setup is authorized, run `wayfinder get` to resolve the declared source.
+Use `wayfinder upgrade` only when intentionally advancing a ref.
 `graph`, `index`, and `search` do not need Profile-source resolution.
 
 The gate combines OKF, Profile findings and run diagnostics (`wayfinder/` IDs).
@@ -95,13 +112,25 @@ is a separate review. Route by task:
 | Whole-bundle audit with a Profile Review Report | [assess-knowledge-bundle](../../assess-knowledge-bundle/SKILL.md) |
 | Seed a bundle in a repository that has none | [adopt-knowledge-bundle](../../adopt-knowledge-bundle/SKILL.md) |
 
+## Runtime maintenance
+
+Use `wayfinder update --check` for stable release discovery. When asked to
+upgrade, run `wayfinder update`, verify the active version and skill status,
+then restart the MCP client. Use `wayfinder status <bundle>` to check index
+freshness. Reindex affected bundles as needed. The native installer keeps the
+current and previous working runtime. Preview extra cleanup with
+`wayfinder cleanup --dry-run` before applying requested cleanup.
+
+A `wayfinder/profile-unsupported` diagnostic for format 2 requires a compatible
+engine or migration to a format 3 package and parents. Reindexing cannot
+change a binding. Keep the current pin unless migration is in scope.
+
 ## Troubleshooting
 
 | Symptom | Cause and fix |
 | --- | --- |
 | `wayfinder` not found; MCP server missing from `/mcp` | Not installed or not on the `PATH` the agent was launched with. Install the complete runtime (see the Wayfinder install guide), or set `WAYFINDER_EXECUTABLE` for the plugin. `wayfinder setup` adds the server to a project's `.mcp.json`. Restart the client after installing. |
-| Wayfinder reports a newer release | `wayfinder update` upgrades the runtime and refreshes these skills. |
-| Tools search only one bundle | Unset `WAYFINDER_KNOWLEDGE_DIR` and launch `wayfinder mcp` from the project. For an existing `.mcp.json`, run `wayfinder setup --force` and restart the host. Explicit bundle launches intentionally search only that bundle. |
+| Tools search only one bundle | Check the launch path and `WAYFINDER_KNOWLEDGE_DIR`. For a requested switch to project mode, start `wayfinder mcp` without either override from the project. Use `wayfinder setup --force` only to replace a reviewed Wayfinder entry in `.mcp.json`, then restart the host. |
 | No project bundles found | Start the host from the consuming project and check `wayfinder.json`'s `applies_to` paths, or the conventional `knowledge/` directory. Discovery never fetches bundles. |
 | `Index is missing` / `Index is stale` / `Saved index is incomplete or incompatible` / `The saved index has another configuration` / `Index belongs to another bundle` / `Embedding configuration changed` (each ends `Run wayfinder index <bundle>.`) | Run `index` on the same bundle, then search again. The first `index` after upgrading from Wayfinder 0.2 rebuilds every bundle. |
 | `Knowledge changed while indexing` / `during search` | Files changed mid-command. Let edits finish and rerun. |
