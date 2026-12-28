@@ -1,5 +1,9 @@
 # Knowledge Log
 
+## 2026-12-28
+
+* **Creation**: [Read knowledge from other repositories](architecture/read-knowledge-from-other-repositories.md) A project names knowledge bundles of other repositories, and the lock pins their commits.
+
 ## 2026-12-16
 
 * **Update**: [Release Wayfinder](ways-of-working/release-wayfinder.md) Coordinate stable application releases, verify upgrades and rollback, and [check public installations on all three platforms](ways-of-working/ration-hosted-runners.md).

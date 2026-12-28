@@ -27,7 +27,7 @@ final class WayfinderProject {
   /// none, the one holding the conventional `knowledge/` directory.
   final String root;
 
-  /// The project's `wayfinder.json`; null for a conventional project.
+  /// The project's `wayfinder.json`; null for a project without one.
   final File? config;
 
   /// In path order, one per canonical root.
@@ -38,12 +38,13 @@ final class WayfinderProject {
   /// With [searchAncestors] false, the default, [from] is the project root,
   /// as a host knows the workspace or worktree it opens, and discovery reads
   /// nothing above it, not even to find a Git boundary: the bundles are the
-  /// `applies_to` paths of its own `wayfinder.json`, or, without one, its
-  /// `knowledge/` directory.
+  /// `applies_to` paths of its own `wayfinder.json`, or, without one or when
+  /// it names no Profile, its `knowledge/` directory.
   ///
   /// With [searchAncestors] true, as the `wayfinder` command searches from
   /// its working directory, discovery finds the nearest `wayfinder.json` at
-  /// or above [from] and its `applies_to` paths. Without one, the nearest
+  /// or above [from] and its `applies_to` paths, or the `knowledge/`
+  /// directory beside it when it names no Profile. Without one, the nearest
   /// `knowledge/` directory below the Git repository boundary is the
   /// project's one bundle.
   ///
@@ -153,11 +154,18 @@ final class WayfinderProject {
     }
   }
 
+  /// The project's own bundles by [config]: its `applies_to` paths, or the
+  /// conventional `knowledge/` directory beside a file that only names
+  /// knowledge sources.
   static Future<List<String>> _configuredPaths(File config) async {
+    final List<String> paths;
     try {
-      return WayfinderProjectConfig.parse(
-        await config.readAsString(),
-      ).bundles.map((bundle) => bundle.path).toList();
+      paths = [
+        for (final bundle in WayfinderProjectConfig.parse(
+          await config.readAsString(),
+        ).bundles)
+          bundle.path,
+      ];
     } on WayfinderConfigException catch (error) {
       throw WayfinderException('config-invalid', error.message);
     } on FileSystemException catch (error) {
@@ -166,6 +174,15 @@ final class WayfinderProject {
         'Cannot read ${config.path}: ${error.message}.',
       );
     }
+    if (paths.isNotEmpty) return paths;
+    if (await Directory(p.join(config.parent.path, 'knowledge')).exists()) {
+      return ['knowledge'];
+    }
+    throw WayfinderException(
+      'bundles-missing',
+      'No project bundles found in ${config.parent.path}: its wayfinder.json '
+          'names no Profile and there is no knowledge/ directory.',
+    );
   }
 }
 

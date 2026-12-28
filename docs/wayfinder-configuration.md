@@ -3,7 +3,8 @@
 A project selects its Profiles in one version-1 file, `wayfinder.json`:
 direct Git Profile sources with explicit bundle paths. It is the only way
 Wayfinder selects a Profile. The project says which Profile applies where;
-each Profile package says what it builds on.
+each Profile package says what it builds on. The same file can name
+[knowledge in other repositories](#knowledge-from-other-repositories).
 
 Wayfinder uses two JSON documents with different responsibilities:
 
@@ -100,6 +101,43 @@ and `wayfinder index` discover those paths from the nearest project file.
 `--bundle <folder-name>` optionally selects one bundle; names come from the
 configured folder paths. An explicit bundle path remains available. Validation
 and graph commands still require one explicit bundle.
+
+## Knowledge from other repositories
+
+`knowledge_sources` names repositories whose knowledge bundles the project
+reads beside its own. The file needs `profiles`, `knowledge_sources`, or
+both:
+
+```json
+{
+  "version": 1,
+  "knowledge_sources": {
+    "handbook": {
+      "git": "https://github.com/example/handbook",
+      "ref": "main",
+      "bundles": ["bundles/product"]
+    }
+  }
+}
+```
+
+The key is the source's id. It follows the grammar of a Profile id and
+reserves no names. `git` and `ref` follow the rules of a Profile's
+`source.git` and `source.ref`, so `git` never holds credentials. `bundles`
+lists at least one bundle directory, relative to the root of that
+repository. Within one source, no path repeats or contains another. The
+repository root cannot be a bundle itself.
+
+No Profile of this project applies to those bundles, because their own
+repository validates them. When the file has no `profiles`, the project's
+conventional `knowledge/` directory, if there is one, still counts as its
+own bundle.
+
+`wayfinder.lock` pins each source to one commit, as described in
+[Sources and lockfile](#sources-and-lockfile). This release reads and keeps
+that commit but does not fetch it yet: `get` fails and leaves the lock as it
+was when a source has none. An older Wayfinder refuses a file with
+`knowledge_sources`.
 
 ## Project vocabulary
 
@@ -382,6 +420,24 @@ therefore names one finding namespace everywhere in the project. When two
 chains describe the same Profile id with different sources, `get` fails and
 names both sources, even when they resolve to the same commit. Make them
 agree. A lock in an older shape is treated as absent, and `get` rewrites it.
+
+A project with [knowledge sources](#knowledge-from-other-repositories) has
+one more member, which holds each source's commit by id. A lock without
+sources does not have it. `packages` is empty when the project names no
+Profile:
+
+```json
+"knowledge_sources": {
+  "handbook": {
+    "source": "https://github.com/example/handbook",
+    "requested_ref": "main",
+    "resolved_commit": "<commit>"
+  }
+}
+```
+
+A changed Profile leaves the commit of every knowledge source as it was, and
+the other way round.
 
 The hash is computed from canonical JSON, so formatting-only edits do not
 invalidate the lock. A semantic change to `wayfinder.json` makes it stale.

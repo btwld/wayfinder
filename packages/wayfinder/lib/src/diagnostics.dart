@@ -153,7 +153,9 @@ enum ProfileLockChangeKind {
   chainMissing('chain-missing'),
 
   /// The lock records another source, ref or path for the change's binding
-  /// (`ProfileLockChange.profile`) than `wayfinder.json` names.
+  /// (`ProfileLockChange.profile`) than `wayfinder.json` names; or, with no
+  /// binding, the lock's knowledge sources are not the ones it names, and
+  /// `ProfileLockChange.reason` says which.
   sourceChanged('source-changed'),
 
   /// Each of the change's packages (`ProfileLockChange.packages`) declares

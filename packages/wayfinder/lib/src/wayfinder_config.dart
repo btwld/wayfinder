@@ -157,6 +157,50 @@ final class WayfinderProfileBinding {
   }
 }
 
+/// The id of a [WayfinderKnowledgeSource]: its key in `wayfinder.json` and
+/// `wayfinder.lock`. It follows [ProfileId]'s grammar and length, so it is
+/// also a safe directory name, and reserves no names.
+extension type const KnowledgeSourceId._(String value) implements Object {
+  /// Throws [FormatException] for a malformed id.
+  static KnowledgeSourceId parse(String value) {
+    if (!ProfileId.grammar.hasMatch(value) ||
+        value.length > ProfileId.maxLength) {
+      throw FormatException(
+        'a knowledge source id is lowercase kebab-case starting with a '
+        'letter, of at most ${ProfileId.maxLength} characters',
+        value,
+      );
+    }
+    return KnowledgeSourceId._(value);
+  }
+}
+
+/// One `knowledge_sources.<id>` entry: a repository and the knowledge
+/// bundles the project reads from it. The commit it is read at is in
+/// `wayfinder.lock`.
+final class WayfinderKnowledgeSource {
+  const WayfinderKnowledgeSource({
+    required this.git,
+    required this.ref,
+    required this.bundles,
+  });
+
+  /// The repository, under the rules of [WayfinderProfileSource.git].
+  final String git;
+
+  /// The branch, tag or commit the project follows.
+  final String ref;
+
+  /// Bundle paths inside the repository. Never empty, repeated or nested.
+  final List<String> bundles;
+
+  Map<String, Object?> toJson() => {
+    'git': git,
+    'ref': ref,
+    'bundles': [for (final path in bundles) p.posix.normalize(path)],
+  };
+}
+
 final class WayfinderBundleBinding {
   const WayfinderBundleBinding({
     required this.id,
@@ -174,21 +218,35 @@ final class WayfinderProjectConfig {
     required this.version,
     required this.profiles,
     required this.bundles,
+    this.knowledgeSources = const {},
   });
 
   final int version;
+
+  /// Empty when the project only reads knowledge from other repositories.
   final Map<ProfileId, WayfinderProfileBinding> profiles;
+
+  /// The project's own bundles that a Profile applies to.
   final List<WayfinderBundleBinding> bundles;
+
+  /// The repositories the project reads knowledge from.
+  final Map<KnowledgeSourceId, WayfinderKnowledgeSource> knowledgeSources;
 
   /// The configuration as JSON: [parse] of its encoding yields an equal
   /// configuration. It drops what parsing normalized away, such as a bundle
   /// path's spelling; [WayfinderConfigEditor] keeps a document's own text.
   Map<String, Object?> toJson() => {
     'version': version,
-    'profiles': {
-      for (final MapEntry(:key, :value) in profiles.entries)
-        key.value: value.toJson(),
-    },
+    if (profiles.isNotEmpty)
+      'profiles': {
+        for (final MapEntry(:key, :value) in profiles.entries)
+          key.value: value.toJson(),
+      },
+    if (knowledgeSources.isNotEmpty)
+      'knowledge_sources': {
+        for (final MapEntry(:key, :value) in knowledgeSources.entries)
+          key.value: value.toJson(),
+      },
   };
 
   /// [toJson] as `wayfinder.json` text.
@@ -220,7 +278,7 @@ final class WayfinderProjectConfig {
     final json = decoded! as Map<String, Object?>;
     final profiles = {
       for (final MapEntry(:key, :value)
-          in (json['profiles']! as Map<String, Object?>).entries)
+          in (json['profiles'] as Map<String, Object?>? ?? const {}).entries)
         if (_profileId(key) case final id)
           id: _parseDirectProfile(id, value! as Map<String, Object?>),
     };
@@ -243,10 +301,20 @@ final class WayfinderProjectConfig {
       }
     }
     _rejectNestedPaths(paths);
+    final knowledgeSources = {
+      for (final MapEntry(:key, :value)
+          in (json['knowledge_sources'] as Map<String, Object?>? ?? const {})
+              .entries)
+        KnowledgeSourceId.parse(key): _parseKnowledgeSource(
+          key,
+          value! as Map<String, Object?>,
+        ),
+    };
     return WayfinderProjectConfig(
       version: (json['version']! as num).toInt(),
       profiles: Map.unmodifiable(profiles),
       bundles: List.unmodifiable(bundles),
+      knowledgeSources: Map.unmodifiable(knowledgeSources),
     );
   }
 
@@ -393,7 +461,7 @@ final class WayfinderProjectConfig {
         path: p.posix.normalize(source['path']! as String),
       ),
       appliesTo: List.unmodifiable(
-        _appliesTo(
+        _bundlePaths(
           (json['applies_to']! as List<Object?>).cast<String>(),
           'profiles.$id.applies_to',
         ),
@@ -416,7 +484,34 @@ final class WayfinderProjectConfig {
     );
   }
 
-  static List<String> _appliesTo(List<String> paths, String field) {
+  static WayfinderKnowledgeSource _parseKnowledgeSource(
+    String id,
+    Map<String, Object?> json,
+  ) {
+    final git = json['git']! as String;
+    if (WayfinderProfileSource.locationProblem(git) case final problem?) {
+      throw WayfinderConfigException('knowledge_sources.$id.git $problem.');
+    }
+    final field = 'knowledge_sources.$id.bundles';
+    final bundles = _bundlePaths(
+      (json['bundles']! as List<Object?>).cast<String>(),
+      field,
+    );
+    // The schema refuses `.` but not a longer spelling of it.
+    if (bundles.contains('.')) {
+      throw WayfinderConfigException(
+        '$field must name a directory inside the repository.',
+      );
+    }
+    _rejectNestedPaths(bundles.toSet());
+    return WayfinderKnowledgeSource(
+      git: git,
+      ref: json['ref']! as String,
+      bundles: List.unmodifiable(bundles),
+    );
+  }
+
+  static List<String> _bundlePaths(List<String> paths, String field) {
     final normalized = <String>{};
     for (final path in paths) {
       if (!normalized.add(p.posix.normalize(path))) {
@@ -498,12 +593,10 @@ enum WayfinderVocabulary {
 final class WayfinderConfigEditor {
   WayfinderConfigEditor._(this._document, this._source);
 
-  /// A version 1 document with no Profile entries yet; add one with
-  /// [setProfile] before reading [config].
-  factory WayfinderConfigEditor.empty() => WayfinderConfigEditor._({
-    'version': 1,
-    'profiles': <String, Object?>{},
-  }, null);
+  /// A version 1 document with no entries yet; add one with [setProfile] or
+  /// [setKnowledgeSource] before reading [config].
+  factory WayfinderConfigEditor.empty() =>
+      WayfinderConfigEditor._({'version': 1}, null);
 
   /// Edits [source]. Throws [WayfinderConfigException] unless it is a JSON
   /// object without a repeated key, which an edit would silently drop; it
@@ -589,8 +682,7 @@ final class WayfinderConfigEditor {
     WayfinderProfileSource source, {
     List<String>? appliesTo,
   }) {
-    final profiles = _profiles();
-    final existing = profiles[id.value];
+    final existing = _member('profiles')?[id.value];
     if (existing == null && appliesTo == null) {
       throw ArgumentError.value(
         appliesTo,
@@ -614,11 +706,29 @@ final class WayfinderConfigEditor {
           WayfinderProfileBinding.explicitBundlePath(path),
       ];
     }
-    profiles[id.value] = entry;
+    _put('profiles', id.value, entry);
   }
 
-  /// Removes the entry [id], if present.
-  void removeProfile(ProfileId id) => _profiles().remove(id.value);
+  /// Removes the entry [id], if present; drops an emptied `profiles`.
+  void removeProfile(ProfileId id) => _remove('profiles', id.value);
+
+  /// Points the knowledge source [id] at [source], adding it when it is
+  /// missing.
+  void setKnowledgeSource(
+    KnowledgeSourceId id,
+    WayfinderKnowledgeSource source,
+  ) {
+    final previous = _member('knowledge_sources')?[id.value];
+    _put('knowledge_sources', id.value, {
+      if (previous is Map<String, Object?>) ...previous,
+      ...source.toJson(),
+    });
+  }
+
+  /// Removes the knowledge source [id], if present; drops an emptied
+  /// `knowledge_sources`.
+  void removeKnowledgeSource(KnowledgeSourceId id) =>
+      _remove('knowledge_sources', id.value);
 
   /// Adds [path] to the entry's `applies_to` unless it lists it already.
   void addBundle(ProfileId id, String path) {
@@ -696,19 +806,32 @@ final class WayfinderConfigEditor {
     }
   }
 
-  Map<String, Object?> _profiles() =>
-      switch (_document['profiles'] ??= <String, Object?>{}) {
-        final Map<String, Object?> map => map,
-        _ => throw const WayfinderConfigException(
-          'wayfinder.json profiles must be an object.',
-        ),
-      };
-
-  Map<String, Object?> _entry(ProfileId id) => switch (_profiles()[id.value]) {
-    final Map<String, Object?> map => map,
-    null => throw WayfinderConfigException('No Profile entry $id to edit.'),
-    _ => throw WayfinderConfigException('profiles.$id must be an object.'),
+  /// The document's object [name], or null when it has none.
+  Map<String, Object?>? _member(String name) => switch (_document[name]) {
+    final Map<String, Object?>? map => map,
+    _ => throw WayfinderConfigException(
+      'wayfinder.json $name must be an object.',
+    ),
   };
+
+  void _put(String name, String key, Object? value) {
+    final member = _member(name) ?? (_document[name] = <String, Object?>{});
+    member[key] = value;
+  }
+
+  void _remove(String name, String key) {
+    final member = _member(name);
+    if (member == null) return;
+    member.remove(key);
+    if (member.isEmpty) _document.remove(name);
+  }
+
+  Map<String, Object?> _entry(ProfileId id) =>
+      switch (_member('profiles')?[id.value]) {
+        final Map<String, Object?> map => map,
+        null => throw WayfinderConfigException('No Profile entry $id to edit.'),
+        _ => throw WayfinderConfigException('profiles.$id must be an object.'),
+      };
 
   static List<Object?> _list(Map<String, Object?> entry, String key) =>
       switch (entry[key] ??= <Object?>[]) {

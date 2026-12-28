@@ -90,7 +90,7 @@ void main() {
 
     test('the first failure follows Ack keyword order, not document order', () {
       expect(
-        configMessage('{"surprise": true}'),
+        configMessage('{"surprise": true, "profiles": {}}'),
         'wayfinder.json is invalid at the root: is missing required property '
         'version.',
       );

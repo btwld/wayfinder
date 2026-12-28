@@ -195,6 +195,11 @@ String _reason(
     final text? => 'must be $text',
     null => 'must match pattern $keywordValue',
   },
+  (
+    'anyOf',
+    [{'required': [final String first]}, {'required': [final String second]}],
+  ) =>
+    'must have $first or $second',
   ('oneOf', _) => 'must match exactly one of its allowed shapes',
   _ => 'fails ${keyword.isEmpty ? 'false' : keyword}',
 };

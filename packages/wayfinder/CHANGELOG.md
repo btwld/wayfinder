@@ -1,3 +1,15 @@
+# Unreleased
+
+- `wayfinder.json` can name knowledge bundles in other repositories under
+  `knowledge_sources`, and `wayfinder.lock` pins each repository's commit.
+  `profiles` is optional when the file has sources. Files and locks without
+  sources are read and written as before. An older Wayfinder refuses a file
+  with the new member, so upgrade every reader of a project first. This
+  version does not fetch the sources yet.
+- `WayfinderConfigEditor` adds, changes and removes knowledge sources.
+  Removing the last Profile now drops the emptied `profiles` member, and an
+  empty editor starts without one.
+
 # 0.5.0
 
 - Support Ack 1.7.1 with OKF 0.6 and Ack 2 with OKF 0.7. Both combinations

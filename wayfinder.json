@@ -21,6 +21,12 @@
           "side": "tool",
           "role": "Authoring agent"
         },
+        "claude-code/opus-5-6": {
+          "name": "Claude Code (Opus 5.6)",
+          "organization": "Anthropic",
+          "side": "tool",
+          "role": "Authoring agent"
+        },
         "claude-code/fable-5": {
           "name": "Claude Code (Fable 5)",
           "organization": "Anthropic",

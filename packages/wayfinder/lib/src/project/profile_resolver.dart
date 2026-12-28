@@ -63,7 +63,7 @@ final class LockedPackage {
       'resolved_commit': final String commit,
       'path': final String path,
       'release': final String release,
-    } when RegExp(r'^[0-9a-f]{40}$').hasMatch(commit)) {
+    } when _commit.hasMatch(commit)) {
       if (value.length == 5) {
         return LockedPackage(
           id: id,
@@ -105,16 +105,59 @@ final class LockedPackage {
   String toString() => '$git $path at $requestedRef ($commit)';
 }
 
+/// One knowledge source as `wayfinder.lock` pins it. The bundles read from
+/// it are in `wayfinder.json` only.
+final class LockedKnowledgeSource {
+  const LockedKnowledgeSource({
+    required this.git,
+    required this.requestedRef,
+    required this.commit,
+  });
+
+  final String git;
+  final String requestedRef;
+  final String commit;
+
+  /// Whether this pins [source]: the same repository at the same ref.
+  bool pins(WayfinderKnowledgeSource source) =>
+      git == source.git && requestedRef == source.ref;
+
+  static LockedKnowledgeSource? _tryParse(Object? value) => switch (value) {
+    <String, Object?>{
+      'source': final String git,
+      'requested_ref': final String requestedRef,
+      'resolved_commit': final String commit,
+    }
+        when value.length == 3 && _commit.hasMatch(commit) =>
+      LockedKnowledgeSource(
+        git: git,
+        requestedRef: requestedRef,
+        commit: commit,
+      ),
+    _ => null,
+  };
+
+  Map<String, Object?> toJson() => {
+    'source': git,
+    'requested_ref': requestedRef,
+    'resolved_commit': commit,
+  };
+}
+
 /// `wayfinder.lock`: every package a project's Profiles need, one revision
-/// per Profile id, keyed by id.
+/// per Profile id, and the commit of each knowledge source, keyed by id.
 final class ProfileLock {
   const ProfileLock({
     required this.configurationSha256,
     required this.packages,
+    this.knowledgeSources = const {},
   });
 
   final String configurationSha256;
+
+  /// Empty only for a project that names knowledge sources and no Profile.
   final Map<ProfileId, LockedPackage> packages;
+  final Map<KnowledgeSourceId, LockedKnowledgeSource> knowledgeSources;
 
   /// Null for anything but the current shape, including an older lock,
   /// which `get` then rewrites.
@@ -123,7 +166,22 @@ final class ProfileLock {
       'lock_version': 1,
       'configuration_sha256': final String sha,
       'packages': final Map<String, Object?> rawPackages,
-    } when value.length == 3 && RegExp(r'^[0-9a-f]{64}$').hasMatch(sha)) {
+    } when RegExp(r'^[0-9a-f]{64}$').hasMatch(sha)) {
+      final sources = <KnowledgeSourceId, LockedKnowledgeSource>{};
+      if (value.length != 3) {
+        final rawSources = value['knowledge_sources'];
+        if (value.length != 4 ||
+            rawSources is! Map<String, Object?> ||
+            rawSources.isEmpty) {
+          return null;
+        }
+        for (final entry in rawSources.entries) {
+          final id = _knowledgeSourceIdOrNull(entry.key);
+          final source = LockedKnowledgeSource._tryParse(entry.value);
+          if (id == null || source == null) return null;
+          sources[id] = source;
+        }
+      }
       final packages = <ProfileId, LockedPackage>{};
       for (final entry in rawPackages.entries) {
         final id = _profileIdOrNull(entry.key);
@@ -133,16 +191,18 @@ final class ProfileLock {
         if (package == null) return null;
         packages[package.id] = package;
       }
-      if (packages.isEmpty) return null;
+      if (packages.isEmpty && sources.isEmpty) return null;
       return ProfileLock(
         configurationSha256: sha,
         packages: Map.unmodifiable(packages),
+        knowledgeSources: Map.unmodifiable(sources),
       );
     }
     return null;
   }
 
-  /// Packages in id order, so the same packages always write the same bytes.
+  /// Packages and knowledge sources in id order, so the same ones always
+  /// write the same bytes. A lock without sources has no member for them.
   Map<String, Object?> toJson() => {
     'lock_version': 1,
     'configuration_sha256': configurationSha256,
@@ -152,6 +212,13 @@ final class ProfileLock {
             ..sort((left, right) => left.value.compareTo(right.value)))
         id.value: packages[id]!.toJson(),
     },
+    if (knowledgeSources.isNotEmpty)
+      'knowledge_sources': {
+        for (final id
+            in knowledgeSources.keys.toList()
+              ..sort((left, right) => left.value.compareTo(right.value)))
+          id.value: knowledgeSources[id]!.toJson(),
+      },
   };
 
   /// The chain of [id], root ancestor first, by following `extends`. Null
@@ -649,8 +716,9 @@ final class WayfinderProfileResolver {
   ///   (`config-invalid`);
   /// - throws [ProfileLockChangeRequiredException] (`lock-change-required`),
   ///   whose `change` says why, unless the lock pins, for the edited
-  ///   configuration, exactly each binding's chain at the source it names
-  ///   and nothing more. A missing lock or one that does not parse, a new
+  ///   configuration, exactly each binding's chain and each knowledge
+  ///   source at the source it names and nothing more. A missing lock or one
+  ///   that does not parse, a new or removed knowledge source, a new
   ///   or removed binding or Profile, another source, ref or path, and a
   ///   lock entry no binding reaches need a resolution, which may fetch;
   /// - checks the configured bundles as `get` does, and selects each
@@ -744,6 +812,7 @@ final class WayfinderProfileResolver {
     final relocked = ProfileLock(
       configurationSha256: canonicalConfigurationSha256(edited),
       packages: lock.packages,
+      knowledgeSources: lock.knowledgeSources,
     );
     try {
       _checkLockedOnly(edited, relocked);
@@ -1262,10 +1331,14 @@ final class WayfinderProfileResolver {
   }
 
   /// Throws [ProfileLockChangeRequiredException] unless [lock] holds, for
-  /// the configuration [raw], exactly the chains its bindings name, so a
-  /// locked-only plan can resolve them without changing it.
+  /// the configuration [raw], exactly the chains its bindings name and a
+  /// commit for exactly the knowledge sources it names, so a locked-only
+  /// plan can resolve them without changing it.
   static void _checkLockedOnly(String raw, ProfileLock? lock) {
     final config = WayfinderProjectConfig.parse(raw);
+    if (_outdated(lock, raw) case final change?) {
+      throw ProfileLockChangeRequiredException(change);
+    }
     final reached = <ProfileId>{};
     for (final binding in config.profiles.values) {
       switch (_lockedChain(lock, raw, binding)) {
@@ -1289,17 +1362,41 @@ final class WayfinderProfileResolver {
         ),
       );
     }
+    final changed = [
+      for (final id in {
+        ...config.knowledgeSources.keys,
+        ...lock.knowledgeSources.keys,
+      })
+        if (_lockedCommit(lock, id, config.knowledgeSources[id]) == null)
+          id.value,
+    ]..sort();
+    if (changed.isNotEmpty) {
+      throw ProfileLockChangeRequiredException(
+        ProfileLockChange(
+          ProfileLockChangeKind.sourceChanged,
+          'The lock and the configuration name different knowledge sources: '
+          '${changed.join(', ')}.',
+        ),
+      );
+    }
   }
 
-  /// The chain [lock] records for [binding] of the configuration [raw],
-  /// root first, or the [ProfileLockChange] that says why it records none
-  /// as resolving needs it.
-  static Object _lockedChain(
+  /// The commit [lock] pins for the knowledge source [id], or null when it
+  /// pins none for the repository and ref [source] names.
+  static String? _lockedCommit(
     ProfileLock? lock,
-    String raw,
-    WayfinderProfileBinding binding,
+    KnowledgeSourceId id,
+    WayfinderKnowledgeSource? source,
   ) {
-    final id = binding.id;
+    final locked = lock?.knowledgeSources[id];
+    return locked != null && source != null && locked.pins(source)
+        ? locked.commit
+        : null;
+  }
+
+  /// Why [lock] is not the one written for the configuration [raw], or
+  /// null when it is.
+  static ProfileLockChange? _outdated(ProfileLock? lock, String raw) {
     if (lock == null) {
       return const ProfileLockChange(
         ProfileLockChangeKind.lockMissing,
@@ -1313,7 +1410,20 @@ final class WayfinderProfileResolver {
         'written.',
       );
     }
-    final chain = lock.chainOf(id);
+    return null;
+  }
+
+  /// The chain [lock] records for [binding] of the configuration [raw],
+  /// root first, or the [ProfileLockChange] that says why it records none
+  /// as resolving needs it.
+  static Object _lockedChain(
+    ProfileLock? lock,
+    String raw,
+    WayfinderProfileBinding binding,
+  ) {
+    final id = binding.id;
+    if (_outdated(lock, raw) case final change?) return change;
+    final chain = lock!.chainOf(id);
     if (chain == null) {
       return ProfileLockChange(
         ProfileLockChangeKind.chainMissing,
@@ -1409,6 +1519,22 @@ final class WayfinderProfileResolver {
     final lock = ProfileLock(
       configurationSha256: canonicalConfigurationSha256(raw),
       packages: Map.unmodifiable(packages),
+      knowledgeSources: {
+        for (final MapEntry(key: id, value: source)
+            in config.knowledgeSources.entries)
+          id: LockedKnowledgeSource(
+            git: source.git,
+            requestedRef: source.ref,
+            commit:
+                _lockedCommit(session.previous, id, source) ??
+                (throw WayfinderException(
+                  'knowledge-source-unlocked',
+                  'Knowledge source $id has no commit in wayfinder.lock for '
+                      '${source.git} at ${source.ref}, and this Wayfinder '
+                      'cannot fetch one.',
+                )),
+          ),
+      },
     );
     final text = _lockTextOf(lock);
     var lockChanged =
@@ -3162,6 +3288,16 @@ Future<ProfileSelection> selectWithProfileSources(
     return select();
   }
   return selection;
+}
+
+final _commit = RegExp(r'^[0-9a-f]{40}$');
+
+KnowledgeSourceId? _knowledgeSourceIdOrNull(String value) {
+  try {
+    return KnowledgeSourceId.parse(value);
+  } on FormatException {
+    return null;
+  }
 }
 
 ProfileId? _profileIdOrNull(String value) {

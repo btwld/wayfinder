@@ -73,7 +73,8 @@ final class ProfileLockChange {
 
   /// The binding whose chain the lock does not hold as resolving needs it,
   /// when one binding is the reason; null for a lock that is missing or
-  /// whose configuration changed, which concerns every binding.
+  /// whose configuration changed, which concerns every binding, and for a
+  /// knowledge source.
   final ProfileId? profile;
 
   /// The lock entries that would change, by Profile id, when the reason
@@ -244,7 +245,8 @@ final class ProfileResolutionStatus {
 
   /// Why a locked-only plan would refuse with `lock-change-required` before
   /// it runs any Git command, or why the lock cannot be read; null when the
-  /// lock holds exactly the chain each binding names. Beside each binding's
+  /// lock holds exactly the chain each binding names and a commit for each
+  /// knowledge source. Beside each binding's
   /// own [ProfileBindingStatus.lockChange], it reports a lock entry that no
   /// configured chain reaches. A package that disagrees with its lock entry
   /// is found only once it is read: a binding's
