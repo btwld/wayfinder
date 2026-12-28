@@ -117,8 +117,7 @@ final class _Search {
         RegExp.escape(query.trim().replaceAll(RegExp(r'\s+'), ' ')),
       );
 
-  static RegExp _pattern(String source) =>
-      RegExp(source, caseSensitive: false, unicode: true);
+  static RegExp _pattern(String source) => RegExp(source, caseSensitive: false);
 
   final List<RegExp> _words;
   final RegExp _phrase;
@@ -190,6 +189,8 @@ List<_Section> _sectionsOf(String body, String title) {
     extensionSet: md.ExtensionSet.gitHubWeb,
   );
   final sections = <_Section>[(heading: null, lines: [])];
+  // A title can have Markdown signs too, such as those of code.
+  final plainTitle = _plain(document.parseInline(title));
   var index = 0;
   for (final (at, node) in document.parse(body).indexed) {
     if (node is! md.Element || !_headings.contains(node.tag)) {
@@ -197,7 +198,7 @@ List<_Section> _sectionsOf(String body, String title) {
       continue;
     }
     final text = _plain([node]);
-    if (at > 0 || node.tag != 'h1' || text != title.trim()) {
+    if (at > 0 || node.tag != 'h1' || text != plainTitle) {
       sections.add((heading: (text: text, index: index), lines: []));
     }
     index++;

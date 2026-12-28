@@ -164,6 +164,19 @@ First line.
       },
     );
 
+    test('drops only a first heading of level one that repeats the title', () {
+      for (final (body, title) in [
+        ('## The gate', 'The gate'),
+        ('Intro.\n\n# The gate', 'The gate'),
+      ]) {
+        expect(_sections(body, 'gate', title: title).single.heading, (
+          text: 'The gate',
+          index: 0,
+        ));
+      }
+      expect(_sections('# The `gate`', 'gate', title: 'The `gate`'), isEmpty);
+    });
+
     test('does not count a heading inside a quote or a code block', () {
       expect(
         _sections(
@@ -256,16 +269,18 @@ First line.
       document('d', apart),
       document('c', apart),
       document('none', 'gate'),
-      document('b', '# One\n\n$apart\n\n# Two\n\n$apart'),
+      document('z', '# One\n\n$apart\n\n# Two\n\n$apart'),
       document('phrase', 'the approval\ngate'),
+      document('phrase-in-heading', '# Approval gate'),
     ], 'approval gate');
     expect(matches.map((match) => match.concept.id), [
+      'knowledge/phrase-in-heading.md',
       'knowledge/phrase.md',
-      'knowledge/b.md',
+      'knowledge/z.md',
       'knowledge/c.md',
       'knowledge/d.md',
     ]);
-    expect(matches[1].sections, hasLength(2));
+    expect(matches[2].sections, hasLength(2));
   });
 
   test('a host can parse and search in another isolate', () async {
