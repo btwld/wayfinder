@@ -492,7 +492,12 @@ and not nested within one source. No Profile of this project applies to
 those bundles, because their own repository validates them. The lock's
 optional `knowledge_sources` map holds each entry's `source`,
 `requested_ref` and `resolved_commit`. A lock MUST NOT have the member
-without a source, so a project without sources keeps its lock's bytes. See
+without a source, so a project without sources keeps its lock's bytes. `get`
+copies each source's bundles at the locked commit into
+`.wayfinder/knowledge/<id>/`, beside a marker that names the source, commit
+and bundles. A reader MUST NOT use a copy whose marker differs from the
+configuration and the lock. A source that cannot be resolved MUST NOT stop
+the Profiles or the other sources, and is reported with its reason. See
 [knowledge from other repositories](../docs/wayfinder-configuration.md#knowledge-from-other-repositories).
 
 `get` resolves every entry's chain and writes `wayfinder.lock` atomically.
@@ -958,7 +963,8 @@ each repository to a commit in the lock. The driver is a desktop host whose
 projects read the knowledge that another repository of the team holds.
 `profiles` becomes optional: a file needs it or `knowledge_sources`. Files
 and locks without sources read and write as before. An older engine refuses
-a file with the new member rather than work without that knowledge. The
+a file with the new member rather than work without that knowledge. `get`
+copies the bundles into the project, where every reader finds them. The
 Profile format and OKF are unchanged, and no package migrates.
 
 **Stable dependencies for Wayfinder 0.5, 2026-12-14.**

@@ -1,6 +1,7 @@
 import 'dart:convert';
 import 'dart:io';
 
+import 'package:collection/collection.dart';
 import 'package:crypto/crypto.dart';
 import 'package:path/path.dart' as p;
 
@@ -9,6 +10,9 @@ import '../../knowledge/captured_project.dart';
 import '../../knowledge/manifest.dart';
 import '../../knowledge/reader.dart';
 import '../../wayfinder_config.dart';
+import '../knowledge_copy.dart';
+import '../knowledge_sources.dart';
+import '../profile_resolver.dart' show parseProfileLock;
 import 'projection.dart';
 
 /// Filesystem loader for a granted project, captured read-only with no Profile resolution,
@@ -36,6 +40,9 @@ final class LocalKnowledgeProject extends CapturedKnowledgeProject {
   /// [bundleIds] optionally binds project-relative bundle paths to host-stable
   /// identities. Otherwise IDs are explicitly location-bound, not portable.
   /// Browsing excludes every dot-prefixed bundle entry.
+  /// The bundles of knowledge sources come from their copies in the project;
+  /// one whose copy is missing or stale is left out, and
+  /// [WayfinderKnowledgeSources.status] says why.
   /// Existing projects without bundles return an empty snapshot; absent roots
   /// and missing configured bundles fail with [KnowledgeFailureCode.notFound].
   static Future<LocalKnowledgeProject> open({
@@ -254,13 +261,13 @@ final class _LocalSource {
     }
 
     var paths = <String>[];
+    WayfinderProjectConfig? config;
     final configType = await _type('wayfinder.json');
     if (configType != FileSystemEntityType.notFound) {
       await add('wayfinder.json', null, 'wayfinder.json');
       try {
-        paths = WayfinderProjectConfig.parse(
-          utf8.decode(files.last.bytes!),
-        ).bundles.map((b) => b.path).toList();
+        config = WayfinderProjectConfig.parse(utf8.decode(files.last.bytes!));
+        paths = config.bundles.map((b) => b.path).toList();
       } on FormatException {
         throw KnowledgeFailure(
           KnowledgeFailureCode.invalidContent,
@@ -277,18 +284,37 @@ final class _LocalSource {
     if (await _type('wayfinder.lock') != FileSystemEntityType.notFound) {
       await add('wayfinder.lock', null, 'wayfinder.lock');
     }
-    paths.sort();
+    final copies = config == null
+        ? const <String>{}
+        : {
+            for (final source in await KnowledgeCopies.inspect(
+              _root,
+              config,
+              files
+                  .where((file) => file.path == 'wayfinder.lock')
+                  .map((file) => parseProfileLock(file.bytes))
+                  .firstOrNull,
+            ))
+              ...source.bundles,
+          };
     final bundles = <({String id, String path})>[];
-    for (final path in paths) {
+    // The project's own bundles come first, so that a large copy never takes
+    // the capture budget they need.
+    for (final path in {...paths..sort(), ...copies.sorted()}) {
       _relativePath(path);
-      await _directory(path);
       final bundleId =
           bundleIds[path] ??
           'local:${sha256.convert(utf8.encode(_root)).toString()}:$path';
       bundles.add((id: bundleId, path: path));
       Future<void> visit(String relative) async {
         final projectPath = relative.isEmpty ? path : '$path/$relative';
-        await _directory(projectPath);
+        try {
+          await _directory(projectPath);
+        } on KnowledgeFailure {
+          // An operation replaces a copy whole, so it can go for a moment.
+          if (copies.contains(path)) throw const _SourceChanged();
+          rethrow;
+        }
         final children = await Directory(
           p.join(_root, projectPath),
         ).list(followLinks: false).toList();

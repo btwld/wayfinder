@@ -4,8 +4,17 @@
   `knowledge_sources`, and `wayfinder.lock` pins each repository's commit.
   `profiles` is optional when the file has sources. Files and locks without
   sources are read and written as before. An older Wayfinder refuses a file
-  with the new member, so upgrade every reader of a project first. This
-  version does not fetch the sources yet.
+  with the new member, so upgrade every reader of a project first.
+- `WayfinderProfileResolver.resolve`, `plan` and `apply` also copy the
+  configured knowledge bundles into `.wayfinder/knowledge/`. A source that
+  fails is reported in `knowledgeSources` with its `problem` and stops
+  neither the Profiles nor the other sources.
+- `WayfinderKnowledgeSources` inspects a repository, adds, gets, restores,
+  updates and removes knowledge sources without touching the Profiles.
+- `WayfinderProject.discover` and `LocalKnowledgeProject` read the copies.
+  `ProjectBundle.source` names the source of a copied bundle. Validate
+  `WayfinderProject.ownBundles` instead of `bundles`, because the project's
+  Profiles do not apply to a copy.
 - `WayfinderConfigEditor` adds, changes and removes knowledge sources.
   Removing the last Profile now drops the emptied `profiles` member, and an
   empty editor starts without one.

@@ -229,7 +229,7 @@ Future<void> main() async {
     dataDirectory: WayfinderDataDirectory.resolve(),
   );
   await resolver.resolve(project.root); // wayfinder get
-  for (final bundle in project.bundles) {
+  for (final bundle in project.ownBundles) {
     final result = await validateWithProfileSources(
       bundle.root,
       projectRoot: project.root,
@@ -245,7 +245,27 @@ Future<void> main() async {
   its conventional `knowledge/` directory, and reads nothing above `root`. With `searchAncestors: true` it
   finds the nearest `wayfinder.json` at or above a directory instead, or the
   nearest `knowledge/` directory below the Git boundary, as the `wayfinder`
-  command does from its working directory.
+  command does from its working directory. `bundles` also holds the bundles
+  copied from the project's
+  [knowledge sources](../../docs/wayfinder-configuration.md#knowledge-from-other-repositories),
+  each with its `source`; `ownBundles` leaves them out, as validation needs.
+  `knowledgeSources` says which sources have no current copy, and why.
+- `WayfinderKnowledgeSources(resolver)` manages those sources without
+  touching the Profiles:
+  - `inspect` lists the bundles of a repository before the project names it;
+  - `put` adds or changes one source in `wayfinder.json`, pins its commit
+    and writes its copy, and `remove` undoes that;
+  - `get` pins and copies what is missing, and `restore` does it from the
+    locked commits alone, as after a pull;
+  - `planUpdate` finds the newest commit and the documents it changes, and
+    `update` moves the source there without fetching;
+  - the static `status` reports each source offline, without Git.
+
+  An operation that may fetch takes `allowFetch`. `get` and `restore` return
+  what stopped a source as the `problem` of its `KnowledgeSourceStatus`; the
+  others throw it before they write anything.
+  `resolve`, `plan` and `apply` below handle the sources together with the
+  Profiles and report them in `knowledgeSources`.
 - Without `configPath`, `WayfinderProjectConfig.bind`, the resolver's
   `select` and `restoreCachedPackages`, and `validateWithProfileSources` find
   a bundle's `wayfinder.json` by climbing from the bundle. With `projectRoot`

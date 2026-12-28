@@ -4,8 +4,9 @@
 /// The `wayfinder` command and MCP server are a shell over this library.
 /// It needs `dart:io` and, on POSIX systems, `dart:ffi` for its file lock.
 /// It runs Git only through a [GitRunner], downloads nothing else, and
-/// writes only `wayfinder.lock`, Profile skills, `--fix` output, its data
-/// directory, and `wayfinder.json` when a host's relock edits it. A host
+/// writes only `wayfinder.lock`, Profile skills, the copies of knowledge
+/// sources, `--fix` output, its data directory, and `wayfinder.json` when a
+/// host relocks it or changes its knowledge sources. A host
 /// keeps all okf bundle I/O of one process on one isolate, because okf's
 /// bundle lock does not exclude isolates (ADR-0018).
 /// Read-only browsing uses [LocalKnowledgeProject.open], a bounded filesystem
@@ -30,7 +31,7 @@
 /// final resolver = WayfinderProfileResolver(
 ///   dataDirectory: WayfinderDataDirectory.resolve(),
 /// );
-/// for (final bundle in project.bundles) {
+/// for (final bundle in project.ownBundles) {
 ///   final result = await validateWithProfileSources(
 ///     bundle.root,
 ///     projectRoot: project.root,
@@ -79,6 +80,13 @@ export 'src/project/graph.dart'
         wayfinderLinkFields;
 export 'src/project/graph_input.dart' show wayfinderGraphInput;
 export 'src/project/knowledge/local_loader.dart' show LocalKnowledgeProject;
+export 'src/project/knowledge_copy.dart' show KnowledgeSourceStatus;
+export 'src/project/knowledge_sources.dart'
+    show
+        KnowledgeChanges,
+        KnowledgeRepository,
+        KnowledgeUpdate,
+        WayfinderKnowledgeSources;
 export 'src/project/metadata_filter.dart' show KnowledgeMetadataFilter;
 export 'src/project/profile_cache.dart'
     show

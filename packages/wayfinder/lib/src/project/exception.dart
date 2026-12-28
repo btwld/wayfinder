@@ -25,6 +25,17 @@
 ///   its fetch policy refused;
 /// - `lock-change-required`, a `ProfileLockChangeRequiredException`, when a
 ///   locked-only plan or a relock would change what `wayfinder.lock` pins;
+/// - for a knowledge source, thrown or as its status's `problem`:
+///   `knowledge-source-unknown` when `wayfinder.json` does not name it,
+///   `knowledge-source-unlocked` when the lock pins no commit for it,
+///   `knowledge-copy-missing` and `knowledge-copy-stale` when the project
+///   has no copy of the locked commit, `knowledge-copy-unowned` when
+///   Wayfinder may not replace what is in the copy's place,
+///   `knowledge-copy-failed` when the copy cannot be written,
+///   `knowledge-source-unresolved` when its repository, ref or bundles
+///   cannot be read, `knowledge-commit-unavailable` when the repository no
+///   longer has the locked commit, and `knowledge-source-too-large` above
+///   the copy limits;
 /// - `relock-failed`, a `ProfileRelockFailedException`, when a relock
 ///   cannot read or replace `wayfinder.json` or `wayfinder.lock`;
 /// - from `package:wayfinder/adoption.dart`: `adoption-invalid`,

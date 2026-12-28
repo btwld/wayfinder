@@ -1,8 +1,8 @@
 import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
-import 'dart:math' show Random;
 
+import 'package:collection/collection.dart';
 import 'package:crypto/crypto.dart';
 import 'package:path/path.dart' as p;
 
@@ -16,9 +16,13 @@ import 'cancellation.dart';
 import 'exception.dart';
 import 'file_lock.dart';
 import 'git.dart';
+import 'knowledge_copy.dart';
+import 'knowledge_sources.dart';
+import 'owned_directory.dart';
 import 'profile_cache.dart';
 import 'profile_skills.dart';
 import 'profile_status.dart';
+import 'source_mirrors.dart';
 
 /// One package as `wayfinder get` pinned it. [extendsId] names another
 /// entry of the same lock, so the lock stays flat however deep a chain is.
@@ -158,6 +162,14 @@ final class ProfileLock {
   /// Empty only for a project that names knowledge sources and no Profile.
   final Map<ProfileId, LockedPackage> packages;
   final Map<KnowledgeSourceId, LockedKnowledgeSource> knowledgeSources;
+
+  /// The commit pinned for the knowledge source [id], or null when none is
+  /// pinned for the repository and ref [source] names.
+  String? commitOf(KnowledgeSourceId id, WayfinderKnowledgeSource source) =>
+      switch (knowledgeSources[id]) {
+        final locked? when locked.pins(source) => locked.commit,
+        _ => null,
+      };
 
   /// Null for anything but the current shape, including an older lock,
   /// which `get` then rewrites.
@@ -304,7 +316,7 @@ final class ProfileFetchRequiredException extends WayfinderException {
   ProfileFetchRequiredException(this.fetch, {required bool offline})
     : super(
         'fetch-required',
-        'Resolving needs to ${fetch.kind.wireValue} the Profile source '
+        'Resolving needs to ${fetch.kind.wireValue} the source '
             '${fetch.git}${fetch.ref == null ? '' : ' for ${fetch.ref}'}, '
             'and ${offline ? 'fetching is not allowed' : 'that fetch was not '
                       'allowed'}.',
@@ -324,15 +336,17 @@ final class ProfileResolutionResult {
     required this.packages,
     required this.skills,
     required this.removedSkills,
+    this.knowledgeSources = const [],
+    this.removedKnowledge = const [],
   });
 
   final String projectRoot;
   final String configPath;
   final String lockPath;
 
-  /// The lock and every skill were already current, and every package came
-  /// from the cache without fetching. After a plan that left skills alone,
-  /// it says nothing of the skills.
+  /// The lock, every skill and every knowledge copy were already current,
+  /// and every package came from the cache without fetching. After a plan
+  /// that left skills alone, it says nothing of the skills.
   final bool reused;
   final bool upgraded;
 
@@ -350,6 +364,14 @@ final class ProfileResolutionResult {
   /// ships a skill or is no longer locked.
   final List<String> removedSkills;
 
+  /// Each knowledge source as this left it, in id order. One that failed
+  /// says why in its `problem`; the others and the Profiles still resolved.
+  final List<KnowledgeSourceStatus> knowledgeSources;
+
+  /// Project-relative copies deleted because the project no longer names
+  /// their knowledge source.
+  final List<String> removedKnowledge;
+
   Map<String, Object?> toJson() => {
     'project': projectRoot,
     'configuration': configPath,
@@ -361,8 +383,20 @@ final class ProfileResolutionResult {
     },
     'skills': [for (final skill in skills) skill.toJson()],
     'removed_skills': removedSkills,
+    ..._knowledgeJson(knowledgeSources, removedKnowledge),
   };
 }
+
+/// Absent for a project without knowledge sources, whose output stays as it
+/// was.
+Map<String, Object?> _knowledgeJson(
+  List<KnowledgeSourceStatus> sources,
+  List<String> removed,
+) => {
+  if (sources.isNotEmpty)
+    'knowledge_sources': [for (final source in sources) source.toJson()],
+  if (removed.isNotEmpty) 'removed_knowledge': removed,
+};
 
 /// `relock-failed`: the file system refused to read or replace
 /// `wayfinder.json` or `wayfinder.lock` while
@@ -469,6 +503,9 @@ final class ProfileResolutionPlan {
     required this.skills,
     required this.removedSkills,
     required this.skillDirectories,
+    required this.knowledgeSources,
+    required this.removedKnowledge,
+    required List<KnowledgeResolution> knowledge,
     required String lockText,
     required String dataDirectory,
     required SkillPlan skillPlan,
@@ -476,7 +513,8 @@ final class ProfileResolutionPlan {
     required String? lockSha256,
     required Map<ProfileId, List<SkillFile>> pending,
     required Map<String, String> snapshots,
-  }) : _lockText = lockText,
+  }) : _knowledge = knowledge,
+       _lockText = lockText,
        _dataDirectory = dataDirectory,
        _skillPlan = skillPlan,
        _configurationSha256 = configurationSha256,
@@ -532,6 +570,17 @@ final class ProfileResolutionPlan {
   /// [CandidateResolution.skillProblems] instead of throwing.
   final List<ProfileSkillDirectory> skillDirectories;
 
+  /// Each knowledge source as applying leaves it, in id order; `written` is
+  /// whether applying writes its copy. One that failed says why in its
+  /// `problem`, and applying leaves its lock entry and copy as they are. A
+  /// [lockedOnly] plan resolves no source the lock does not pin.
+  final List<KnowledgeSourceStatus> knowledgeSources;
+
+  /// Project-relative copies applying would delete, because the project no
+  /// longer names their knowledge source.
+  final List<String> removedKnowledge;
+
+  final List<KnowledgeResolution> _knowledge;
   final String _lockText;
   final String _dataDirectory;
   final SkillPlan _skillPlan;
@@ -561,6 +610,7 @@ final class ProfileResolutionPlan {
     'skill_directories': [
       for (final directory in skillDirectories) directory.toJson(),
     ],
+    ..._knowledgeJson(knowledgeSources, removedKnowledge),
   };
 }
 
@@ -590,15 +640,10 @@ final class WayfinderProfileResolver {
     required this.dataDirectory,
     GitRunner git = runGit,
     this.packageTimeout = ProfilePackage.parseTimeout,
-  }) : _runGit = git;
+  }) : _mirrors = SourceMirrors(dataDirectory, git);
 
   final Directory dataDirectory;
-  final GitRunner _runGit;
-
-  late final ProfileMirrorCache _mirrorCache = ProfileMirrorCache(
-    dataDirectory,
-    _runGit,
-  );
+  final SourceMirrors _mirrors;
 
   /// How long reading one Profile package, its rules' tests included, may
   /// run before it fails with `profile-timeout`.
@@ -791,7 +836,7 @@ final class WayfinderProfileResolver {
     }
     // An absent lock is one a resolution writes; one that cannot be read
     // is the file system's failure, which a resolution would meet too.
-    final lockBytes = await _relockRead(lockFile);
+    final lockBytes = await _readProjectFile(lockFile);
     final edited = await edit(current);
     throwIfCancelled(cancel);
     final WayfinderProjectConfig config;
@@ -800,7 +845,7 @@ final class WayfinderProfileResolver {
     } on WayfinderConfigException catch (error) {
       throw WayfinderException('config-invalid', error.message);
     }
-    final lock = _parseLock(lockBytes);
+    final lock = parseProfileLock(lockBytes);
     if (lock == null) {
       throw ProfileLockChangeRequiredException.relock(
         const ProfileLockChange(
@@ -815,7 +860,7 @@ final class WayfinderProfileResolver {
       knowledgeSources: lock.knowledgeSources,
     );
     try {
-      _checkLockedOnly(edited, relocked);
+      _checkLockedOnly(edited, relocked, unpinned: _unpinned(current, lock));
     } on ProfileLockChangeRequiredException catch (error) {
       throw ProfileLockChangeRequiredException.relock(error.change);
     }
@@ -847,53 +892,18 @@ final class WayfinderProfileResolver {
       );
     }
     final editedBytes = utf8.encode(edited);
-    final configChanged = !_sameBytes(configBytes, editedBytes);
+    final configChanged = !_same(configBytes, editedBytes);
     final lockChanged =
         lock.configurationSha256 != relocked.configurationSha256;
     throwIfCancelled(cancel);
-    // Only a writer that holds no lock, such as an editor, can have changed
-    // either file since it was read.
-    final configNow = await _relockRead(configFile);
-    if (configNow == null || !_sameBytes(configNow, configBytes)) {
-      throw _stale('wayfinder.json');
-    }
-    final lockNow = await _relockRead(lockFile);
-    if (lockNow == null || !_sameBytes(lockNow, lockBytes!)) {
-      throw _stale('wayfinder.lock');
-    }
-    final written = <File, List<int>>{};
-    try {
-      if (configChanged) {
-        await _replace(configFile, editedBytes);
-        written[configFile] = configBytes;
-      }
-      if (lockChanged) {
-        await _replace(lockFile, utf8.encode(_lockTextOf(relocked)));
-        written[lockFile] = lockBytes;
-      }
-    } on Object catch (error) {
-      // Give each file already written its bytes back; the error that
-      // stopped the write is the one to report.
-      final changed = <String>[];
-      for (final MapEntry(key: file, value: bytes) in written.entries) {
-        try {
-          await _replace(file, bytes);
-        } on FileSystemException {
-          changed.add(file.path);
-        }
-      }
-      if (error is FileSystemException) {
-        throw ProfileRelockFailedException._of(error, changed: changed);
-      }
-      if (changed.isNotEmpty) {
-        throw ProfileRelockFailedException(
-          'Relocking failed ($error), and giving ${changed.join(' and ')} '
-          'its original bytes back failed too.',
-          changed: changed,
-        );
-      }
-      rethrow;
-    }
+    await replaceProjectFiles([
+      (file: configFile, from: configBytes, to: editedBytes),
+      (
+        file: lockFile,
+        from: lockBytes,
+        to: lockChanged ? utf8.encode(profileLockText(relocked)) : lockBytes,
+      ),
+    ]);
     return ProfileRelockResult(
       projectRoot: projectRoot,
       configPath: configFile.path,
@@ -988,7 +998,7 @@ final class WayfinderProfileResolver {
       );
     } else {
       try {
-        _checkLockedOnly(raw, lock.lock);
+        _checkLockedOnly(raw, lock.lock, unpinned: config.knowledgeSources);
       } on ProfileLockChangeRequiredException catch (error) {
         lockChange = error.change;
       }
@@ -1083,10 +1093,18 @@ final class WayfinderProfileResolver {
         for (final locked in chain)
           ProfileLocalCopy(
             locked: locked,
-            location: _gitLocation(locked.git, projectRoot),
-            hasMirror: await _repositoryCache(
-              _gitLocation(locked.git, projectRoot),
-            ).exists(),
+            location: WayfinderProfileSource.locationOf(
+              locked.git,
+              projectRoot: projectRoot,
+            ),
+            hasMirror: await _mirrors
+                .mirrorOf(
+                  WayfinderProfileSource.locationOf(
+                    locked.git,
+                    projectRoot: projectRoot,
+                  ),
+                )
+                .exists(),
             hasPackage: await _snapshotFile(
               locked.commit,
               locked.path,
@@ -1245,18 +1263,18 @@ final class WayfinderProfileResolver {
       for (final locked
           in lock.chainOf(bound.binding.id) ?? <LockedPackage>[]) {
         final snapshot = _snapshotFile(locked.commit, locked.path);
-        final mirror = _repositoryCache(
-          _gitLocation(locked.git, bound.projectRoot),
-        );
+        final mirror = _mirrors.mirrorOf(session.locationOf(locked.git));
         if (await snapshot.exists() || !await mirror.exists()) continue;
-        final held = await WayfinderFileLock.tryExclusive(_mirrorLock(mirror));
+        final held = await WayfinderFileLock.tryExclusive(
+          SourceMirrors.lockOf(mirror),
+        );
         if (held == null) continue;
         try {
-          await _mirrorCache.recordUse(
+          await _mirrors.cache.recordUse(
             mirror,
-            _gitLocation(locked.git, bound.projectRoot),
+            session.locationOf(locked.git),
           );
-          final result = await _git(session, [
+          final result = await _mirrors.git(session, [
             'show',
             '${locked.commit}:${locked.path}/wayfinder-profile.json',
           ], workingDirectory: mirror.path);
@@ -1311,8 +1329,15 @@ final class WayfinderProfileResolver {
     final lockBytes = await _readBytes(
       File(p.join(projectRoot, 'wayfinder.lock')),
     );
-    final previous = _parseLock(lockBytes);
-    if (lockedOnly) _checkLockedOnly(utf8.decode(configBytes), previous);
+    final previous = parseProfileLock(lockBytes);
+    if (lockedOnly) {
+      final raw = utf8.decode(configBytes);
+      _checkLockedOnly(
+        raw,
+        previous,
+        unpinned: WayfinderProjectConfig.parse(raw).knowledgeSources,
+      );
+    }
     return _plan(
       projectRoot,
       configPath: configFile.path,
@@ -1333,42 +1358,28 @@ final class WayfinderProfileResolver {
   /// Throws [ProfileLockChangeRequiredException] unless [lock] holds, for
   /// the configuration [raw], exactly the chains its bindings name and a
   /// commit for exactly the knowledge sources it names, so a locked-only
-  /// plan can resolve them without changing it.
-  static void _checkLockedOnly(String raw, ProfileLock? lock) {
+  /// plan can resolve them without changing it. A source in [unpinned] may
+  /// lack its commit: `get` wrote the lock without it, because it could not
+  /// resolve the source.
+  static void _checkLockedOnly(
+    String raw,
+    ProfileLock? lock, {
+    required Map<KnowledgeSourceId, WayfinderKnowledgeSource> unpinned,
+  }) {
     final config = WayfinderProjectConfig.parse(raw);
-    if (_outdated(lock, raw) case final change?) {
+    if (_profileChange(raw, config, lock) case final change?) {
       throw ProfileLockChangeRequiredException(change);
     }
-    final reached = <ProfileId>{};
-    for (final binding in config.profiles.values) {
-      switch (_lockedChain(lock, raw, binding)) {
-        case final ProfileLockChange change:
-          throw ProfileLockChangeRequiredException(change);
-        case final List<LockedPackage> chain:
-          reached.addAll([for (final locked in chain) locked.id]);
-      }
-    }
-    final unreached = [
-      for (final id in lock!.packages.keys)
-        if (!reached.contains(id)) id,
-    ]..sort((left, right) => left.value.compareTo(right.value));
-    if (unreached.isNotEmpty) {
-      throw ProfileLockChangeRequiredException(
-        ProfileLockChange(
-          ProfileLockChangeKind.packagesUnreached,
-          'Profile lock records ${unreached.join(', ')}, which no configured '
-          'chain reaches.',
-          packages: List.unmodifiable(unreached),
-        ),
-      );
-    }
     final changed = [
-      for (final id in {
-        ...config.knowledgeSources.keys,
-        ...lock.knowledgeSources.keys,
-      })
-        if (_lockedCommit(lock, id, config.knowledgeSources[id]) == null)
+      for (final MapEntry(key: id, value: source)
+          in config.knowledgeSources.entries)
+        if (lock!.commitOf(id, source) == null &&
+            !(lock.knowledgeSources[id] == null &&
+                unpinned[id]?.git == source.git &&
+                unpinned[id]?.ref == source.ref))
           id.value,
+      for (final id in lock!.knowledgeSources.keys)
+        if (!config.knowledgeSources.containsKey(id)) id.value,
     ]..sort();
     if (changed.isNotEmpty) {
       throw ProfileLockChangeRequiredException(
@@ -1381,17 +1392,52 @@ final class WayfinderProfileResolver {
     }
   }
 
-  /// The commit [lock] pins for the knowledge source [id], or null when it
-  /// pins none for the repository and ref [source] names.
-  static String? _lockedCommit(
-    ProfileLock? lock,
-    KnowledgeSourceId id,
-    WayfinderKnowledgeSource? source,
+  /// The knowledge sources of the configuration [raw] that [lock] was
+  /// written for; none when it was written for another one.
+  static Map<KnowledgeSourceId, WayfinderKnowledgeSource> _unpinned(
+    String raw,
+    ProfileLock lock,
   ) {
-    final locked = lock?.knowledgeSources[id];
-    return locked != null && source != null && locked.pins(source)
-        ? locked.commit
-        : null;
+    try {
+      if (lock.configurationSha256 != canonicalConfigurationSha256(raw)) {
+        return const {};
+      }
+      return WayfinderProjectConfig.parse(raw).knowledgeSources;
+    } on FormatException {
+      return const {};
+    } on WayfinderConfigException {
+      return const {};
+    }
+  }
+
+  /// Why [lock] does not hold, for the configuration [raw] parsed as
+  /// [config], exactly the chains its bindings name; null when it does.
+  static ProfileLockChange? _profileChange(
+    String raw,
+    WayfinderProjectConfig config,
+    ProfileLock? lock,
+  ) {
+    if (_outdated(lock, raw) case final change?) return change;
+    final reached = <ProfileId>{};
+    for (final binding in config.profiles.values) {
+      switch (_lockedChain(lock, raw, binding)) {
+        case final ProfileLockChange change:
+          return change;
+        case final List<LockedPackage> chain:
+          reached.addAll([for (final locked in chain) locked.id]);
+      }
+    }
+    final unreached = [
+      for (final id in lock!.packages.keys)
+        if (!reached.contains(id)) id,
+    ]..sort((left, right) => left.value.compareTo(right.value));
+    if (unreached.isEmpty) return null;
+    return ProfileLockChange(
+      ProfileLockChangeKind.packagesUnreached,
+      'Profile lock records ${unreached.join(', ')}, which no configured '
+      'chain reaches.',
+      packages: List.unmodifiable(unreached),
+    );
   }
 
   /// Why [lock] is not the one written for the configuration [raw], or
@@ -1516,29 +1562,26 @@ final class WayfinderProfileResolver {
         pending[id] = await _skillFiles(locked, shipped[id]!, session);
       }
     }
+    // Last, so that only a Profile that fails stops the resolution. A
+    // knowledge source that fails carries its problem and leaves the rest.
+    final knowledge = await resolveKnowledgeSources(
+      _mirrors,
+      session,
+      config,
+      session.previous,
+      mode: session.lockedOnly
+          ? KnowledgeResolutionMode.restore
+          : session.upgrade
+          ? KnowledgeResolutionMode.upgrade
+          : KnowledgeResolutionMode.get,
+    );
     final lock = ProfileLock(
       configurationSha256: canonicalConfigurationSha256(raw),
       packages: Map.unmodifiable(packages),
-      knowledgeSources: {
-        for (final MapEntry(key: id, value: source)
-            in config.knowledgeSources.entries)
-          id: LockedKnowledgeSource(
-            git: source.git,
-            requestedRef: source.ref,
-            commit:
-                _lockedCommit(session.previous, id, source) ??
-                (throw WayfinderException(
-                  'knowledge-source-unlocked',
-                  'Knowledge source $id has no commit in wayfinder.lock for '
-                      '${source.git} at ${source.ref}, and this Wayfinder '
-                      'cannot fetch one.',
-                )),
-          ),
-      },
+      knowledgeSources: pinnedKnowledgeSources(knowledge),
     );
-    final text = _lockTextOf(lock);
-    var lockChanged =
-        lockBytes == null || !_sameBytes(lockBytes, utf8.encode(text));
+    final text = profileLockText(lock);
+    var lockChanged = lockBytes == null || !_same(lockBytes, utf8.encode(text));
     if (session.lockedOnly && lockChanged) {
       // The lock was checked before any fetch, so only a package that
       // disagrees with the lock it was locked from changes it now. A lock
@@ -1588,6 +1631,16 @@ final class WayfinderProfileResolver {
       skillDirectories: List.unmodifiable([
         for (final id in ids) ...directories[id]!,
       ]),
+      knowledgeSources: List.unmodifiable([
+        for (final source in knowledge) source.status,
+      ]),
+      removedKnowledge: List.unmodifiable(
+        await KnowledgeCopies.prunable(
+          projectRoot,
+          config.knowledgeSources.keys.toSet(),
+        ),
+      ),
+      knowledge: knowledge,
       lockText: text,
       configurationSha256: sha256.convert(configBytes).toString(),
       lockSha256: lockBytes == null
@@ -1644,7 +1697,7 @@ final class WayfinderProfileResolver {
       await plan._skillPlan.check(prepared: prepared);
     }
     if (plan.lockChanged) {
-      await _replace(
+      await replaceFile(
         lockFile,
         utf8.encode(plan._lockText),
         beforeRename: checkLock,
@@ -1662,6 +1715,11 @@ final class WayfinderProfileResolver {
     final removed = !prepared && plan.includesSkills
         ? await plan._skillPlan.prune()
         : const <String>[];
+    // Adoption writes a configuration without knowledge sources, and
+    // deletes nothing.
+    final knowledge = prepared
+        ? const <KnowledgeSourceStatus>[]
+        : await installKnowledgeSources(projectRoot, plan._knowledge);
     return ProfileResolutionResult(
       projectRoot: projectRoot,
       configPath: plan.configPath,
@@ -1671,11 +1729,17 @@ final class WayfinderProfileResolver {
           !plan.lockChanged &&
           !plan.fetched &&
           plan._pending.isEmpty &&
-          removed.isEmpty,
+          removed.isEmpty &&
+          plan.removedKnowledge.isEmpty &&
+          knowledge.every(
+            (source) => !source.written && source.problem == null,
+          ),
       upgraded: plan.upgrade,
       packages: plan.packages,
       skills: plan.skills,
       removedSkills: removed,
+      knowledgeSources: List.unmodifiable(knowledge),
+      removedKnowledge: plan.removedKnowledge,
     );
   }
 
@@ -1717,7 +1781,7 @@ final class WayfinderProfileResolver {
   Future<ProfileMirrorPruneResult> pruneMirrors({
     Duration unusedFor = const Duration(days: 30),
     bool dryRun = false,
-  }) => _mirrorCache.prune(unusedFor: unusedFor, dryRun: dryRun);
+  }) => _mirrors.cache.prune(unusedFor: unusedFor, dryRun: dryRun);
 
   /// Deletes the `get` lock file of each project whose root no longer
   /// exists, such as a removed worktree, once no `get` has used it for
@@ -1844,8 +1908,8 @@ final class WayfinderProfileResolver {
           ? null
           : (configured, 'the configuration');
       final child = members.lastOrNull?.package.id;
-      final (resolved, package) = await _withSource(
-        source,
+      final (resolved, package) = await _mirrors.withSource(
+        GitSource.profile(source),
         session,
         (repository, at, borrowed) async => (
           at,
@@ -1858,8 +1922,7 @@ final class WayfinderProfileResolver {
             borrowed: borrowed,
           ),
         ),
-        commit: commit,
-        child: child,
+        commit: commit ?? _preferredCommit(source, session, child: child),
       );
       commit = resolved;
       if (members.any((member) => member.package.id == package.id)) {
@@ -1985,442 +2048,6 @@ final class WayfinderProfileResolver {
     return preferred;
   }
 
-  /// Missing borrowed objects may use an existing mirror at the same commit.
-  /// [readOnlyMirror] skips checkout for reads of already-resolved pins.
-  Future<T> _withSource<T>(
-    WayfinderProfileSource source,
-    _Session session,
-    Future<T> Function(Directory repository, String commit, bool borrowed)
-    action, {
-    String? commit,
-    ProfileId? child,
-    bool defaultBranch = false,
-    bool readOnlyMirror = false,
-  }) async {
-    var at = commit ?? _preferredCommit(source, session, child: child);
-    final borrowed = await _borrowedRepository(source, session);
-    if (borrowed != null) {
-      at ??= defaultBranch
-          ? await _headCommit(borrowed, source, session, borrowed: true)
-          : await _resolveRef(borrowed, source.ref, session, borrowed: true);
-      if (at != null &&
-          await _hasCommit(borrowed, at, session, borrowed: true)) {
-        try {
-          return await action(borrowed, at, true);
-        } on _BorrowedObjectUnavailable {
-          // Retry the existing mirror.
-        }
-      }
-    }
-    return _withMirror(source, session, (location, mirror) async {
-      if (borrowed != null) {
-        // This is recovery from existing storage, never a new clone or a
-        // refresh of a source already known to lack the required objects.
-        if (await mirror.exists()) {
-          at ??= defaultBranch
-              ? await _headCommit(mirror, source, session, borrowed: true)
-              : await _resolveRef(mirror, source.ref, session, borrowed: true);
-          if (at != null &&
-              await _hasCommit(mirror, at!, session, borrowed: true)) {
-            try {
-              return await action(mirror, at!, true);
-            } on _BorrowedObjectUnavailable {
-              // Neither store has the objects.
-            }
-          }
-        }
-        throw WayfinderProfileResolutionException(
-          'Profile revision ${at ?? source.ref} or its objects in ${source.git} '
-          'are unavailable locally and in the cached mirror. '
-          'Make the required objects available in the source repository.',
-        );
-      }
-      if (readOnlyMirror) return action(mirror, at!, false);
-      final resolved = defaultBranch && at == null
-          ? await _defaultBranchLocked(source, location, mirror, session)
-          : await _checkoutLocked(
-              source,
-              location,
-              mirror,
-              session,
-              child: child,
-              commit: at,
-            );
-      return action(mirror, resolved, false);
-    });
-  }
-
-  /// Canonical common directories identify shared Git storage, including
-  /// gitfiles and linked worktrees. Keep the source worktree as the read
-  /// context: its HEAD can differ from the project's. No Git locks or files
-  /// are written here; external Git changes can make a later read fail.
-  Future<Directory?> _borrowedRepository(
-    WayfinderProfileSource source,
-    _Session session,
-  ) async {
-    final location = _gitLocation(source.git, session.projectRoot);
-    // Convert only native paths and file URLs for discovery. In particular a
-    // Windows drive or UNC path must not become a relative path on POSIX.
-    // The declared/resolved location still keys every managed mirror.
-    Directory directory;
-    if (p.isAbsolute(location)) {
-      directory = Directory(location);
-    } else {
-      final uri = Uri.tryParse(location);
-      if (uri == null || uri.scheme != 'file') return null;
-      try {
-        directory = Directory.fromUri(uri);
-      } on ArgumentError {
-        return null;
-      }
-    }
-    if (!await directory.exists()) return null;
-    Future<String?> commonDirectory(String directory) async {
-      final result = await _git(session, [
-        'rev-parse',
-        '--git-common-dir',
-      ], workingDirectory: directory);
-      if (result.exitCode != 0) return null;
-      final path = p.normalize(p.join(directory, result.text.trim()));
-      try {
-        return await Directory(path).resolveSymbolicLinks();
-      } on FileSystemException {
-        return null;
-      }
-    }
-
-    final projectCommon = await commonDirectory(session.projectRoot);
-    if (projectCommon == null) return null;
-    final sourceCommon = await commonDirectory(directory.path);
-    if (sourceCommon == null || !p.equals(projectCommon, sourceCommon)) {
-      return null;
-    }
-    final supported = await _git(
-      session,
-      ['rev-parse', '--git-dir'],
-      workingDirectory: directory.path,
-      borrowed: true,
-    );
-    if (supported.exitCode != 0) return null;
-    return directory;
-  }
-
-  Future<String?> _headCommit(
-    Directory repository,
-    WayfinderProfileSource source,
-    _Session session, {
-    bool borrowed = false,
-  }) async {
-    final result = await _git(
-      session,
-      ['rev-parse', '--verify', 'HEAD^{commit}'],
-      workingDirectory: repository.path,
-      borrowed: borrowed,
-    );
-    if (result.exitCode == 0) return result.text.trim();
-    if (borrowed) return null;
-    throw WayfinderProfileResolutionException(
-      'Profile source ${source.git} has no default branch to resolve. Name a ref.',
-    );
-  }
-
-  Future<String> _defaultBranchLocked(
-    WayfinderProfileSource source,
-    String location,
-    Directory mirror,
-    _Session session,
-  ) async {
-    if (!await mirror.exists()) {
-      await _cloneMirror(
-        source,
-        location,
-        mirror,
-        session,
-        defaultBranch: true,
-      );
-    } else if (!session.offline) {
-      session.fetch(
-        ProfileFetchKind.refresh,
-        source,
-        location,
-        defaultBranch: true,
-      );
-      final result = await _git(session, [
-        'remote',
-        'update',
-        '--prune',
-        'origin',
-      ], workingDirectory: mirror.path);
-      _checkGit(result, 'refresh Profile source ${source.git}');
-      await _pinMirrorHead(this, session, mirror, source.git);
-    }
-    return (await _headCommit(mirror, source, session))!;
-  }
-
-  /// Runs [action] on the mirror of [source]'s repository while holding the
-  /// mirror's lock, so no other planner clones, refreshes or reads it
-  /// meanwhile. Waits up to [mirrorLockTimeout] for another holder. Callers
-  /// never nest it: one mirror's lock at a time cannot deadlock.
-  Future<T> _withMirror<T>(
-    WayfinderProfileSource source,
-    _Session session,
-    Future<T> Function(String location, Directory mirror) action,
-  ) async {
-    final location = _gitLocation(source.git, session.projectRoot);
-    final root = _repositoryCache(location);
-    await root.parent.create(recursive: true);
-    final WayfinderFileLock lock;
-    try {
-      lock = await WayfinderFileLock.exclusive(
-        _mirrorLock(root),
-        timeout: mirrorLockTimeout,
-        cancel: session.cancel,
-      );
-    } on TimeoutException {
-      throw ProfileResolutionBusyException.source(
-        source.git,
-        mirrorLockTimeout,
-      );
-    }
-    try {
-      final result = await action(location, root);
-      await _mirrorCache.recordUse(root, location);
-      return result;
-    } finally {
-      await lock.release();
-    }
-  }
-
-  static File _mirrorLock(Directory mirror) => File('${mirror.path}.lock');
-
-  /// The commit of [source] to read from its mirror [root], under the
-  /// mirror's lock. Keeps the commit the session pins for the source, then
-  /// one the previous lock pinned for the same source unless upgrading, and
-  /// fetches only when the mirror is missing or a ref must move. [child] is
-  /// the package that names [source] as its parent; null for a configured
-  /// source.
-  Future<String> _checkoutLocked(
-    WayfinderProfileSource source,
-    String location,
-    Directory root,
-    _Session session, {
-    ProfileId? child,
-    String? commit,
-  }) async {
-    final preferred = commit ?? _preferredCommit(source, session, child: child);
-    if (!await root.exists()) {
-      await _cloneMirror(source, location, root, session);
-    } else if (preferred == null &&
-        !_commitRef.hasMatch(source.ref) &&
-        !session.offline) {
-      session.fetch(ProfileFetchKind.refresh, source, location);
-      final result = await _git(session, [
-        'remote',
-        'update',
-        '--prune',
-        'origin',
-      ], workingDirectory: root.path);
-      _checkGit(result, 'refresh Profile source ${source.git}');
-    }
-    if (preferred == null) {
-      return _resolveRefWithFetch(root, source, session);
-    }
-    if (!await _hasCommit(root, preferred, session)) {
-      session.fetch(ProfileFetchKind.refresh, source, location);
-      final result = await _git(session, [
-        'remote',
-        'update',
-        '--prune',
-        'origin',
-      ], workingDirectory: root.path);
-      _checkGit(
-        result,
-        'refresh Profile source ${source.git} while finding locked commit '
-        '$preferred',
-      );
-      if (!await _hasCommit(root, preferred, session)) {
-        throw WayfinderProfileResolutionException(
-          'Locked commit $preferred of ${source.git} is unavailable even '
-          'after refreshing the source.',
-          remedy: DiagnosticRemedy.upgradeProfiles,
-        );
-      }
-    }
-    return preferred;
-  }
-
-  /// Clones [source]'s repository at [location] into the mirror [root],
-  /// under the mirror's lock.
-  Future<void> _cloneMirror(
-    WayfinderProfileSource source,
-    String location,
-    Directory root,
-    _Session session, {
-    bool defaultBranch = false,
-  }) async {
-    session.fetch(
-      ProfileFetchKind.clone,
-      source,
-      location,
-      defaultBranch: defaultBranch,
-    );
-    final temporary = Directory(
-      '${root.path}.tmp-$pid-${DateTime.now().microsecondsSinceEpoch}',
-    );
-    await _mirrorCache.recordTemporary(temporary);
-    try {
-      // --progress keeps a long clone writing, so runGit's inactivity
-      // timeout stops only a clone that stalls.
-      final result = await _git(session, [
-        'clone',
-        '--mirror',
-        '--progress',
-        '--',
-        location,
-        temporary.path,
-      ]);
-      _checkGit(result, 'clone Profile source ${source.git}');
-      await temporary.rename(root.path);
-    } on Object {
-      if (await temporary.exists()) await temporary.delete(recursive: true);
-      rethrow;
-    } finally {
-      // Retain ownership evidence if a partial clone cannot be deleted.
-      if (!await temporary.exists()) {
-        await _mirrorCache.forgetTemporary(temporary);
-      }
-    }
-  }
-
-  Future<GitResult> _git(
-    _Session session,
-    List<String> arguments, {
-    String? workingDirectory,
-    bool borrowed = false,
-  }) {
-    throwIfCancelled(session.cancel);
-    return _runGit(
-      [if (borrowed) ...wayfinderBorrowedGitOptions, ...arguments],
-      workingDirectory: workingDirectory,
-      cancel: session.cancel,
-    );
-  }
-
-  Future<bool> _hasCommit(
-    Directory repository,
-    String commit,
-    _Session session, {
-    bool borrowed = false,
-  }) async =>
-      (await _git(
-        session,
-        ['cat-file', '-e', '$commit^{commit}'],
-        workingDirectory: repository.path,
-        borrowed: borrowed,
-      )).exitCode ==
-      0;
-
-  /// Distinguishes an absent or wrong-kind path from unavailable objects after
-  /// a borrowed read fails. Walk parent trees: an entry records a child's type
-  /// even when that child's object is missing. A missing parent tree, however,
-  /// prevents deciding whether the requested path exists and needs recovery.
-  Future<bool> _borrowedPathHasType(
-    Directory repository,
-    String commit,
-    String path,
-    String expectedType,
-    _Session session,
-  ) async {
-    final segments = p.posix.split(p.posix.normalize(path));
-    var tree = '$commit^{tree}';
-    for (var index = 0; index < segments.length; index++) {
-      final listing = await _git(
-        session,
-        ['ls-tree', '--full-tree', '-z', tree],
-        workingDirectory: repository.path,
-        borrowed: true,
-      );
-      if (listing.exitCode != 0) throw const _BorrowedObjectUnavailable();
-      final entry = listing.text.split('\x00').where((entry) {
-        final tab = entry.indexOf('\t');
-        return tab >= 0 && entry.substring(tab + 1) == segments[index];
-      }).firstOrNull;
-      if (entry == null) return false;
-      final [_, type, object] = entry
-          .substring(0, entry.indexOf('\t'))
-          .split(' ');
-      if (index == segments.length - 1) return type == expectedType;
-      if (type != 'tree') return false;
-      tree = object;
-    }
-    return false;
-  }
-
-  Future<String> _resolveRefWithFetch(
-    Directory repository,
-    WayfinderProfileSource source,
-    _Session session,
-  ) async {
-    final local = await _resolveRef(repository, source.ref, session);
-    if (local != null) return local;
-    session.fetch(
-      ProfileFetchKind.refresh,
-      source,
-      _gitLocation(source.git, session.projectRoot),
-    );
-    final result = await _git(session, [
-      'remote',
-      'update',
-      '--prune',
-      'origin',
-    ], workingDirectory: repository.path);
-    _checkGit(
-      result,
-      'refresh Profile source ${source.git} while finding ref ${source.ref}',
-    );
-    final fetched = await _resolveRef(repository, source.ref, session);
-    if (fetched != null) return fetched;
-    throw WayfinderProfileResolutionException(
-      'Profile ref ${source.ref} could not be resolved in ${source.git}.',
-    );
-  }
-
-  Future<String?> _resolveRef(
-    Directory repository,
-    String ref,
-    _Session session, {
-    bool borrowed = false,
-  }) async {
-    final candidates = _commitRef.hasMatch(ref)
-        ? <String>['$ref^{commit}']
-        : <String>['refs/heads/$ref^{commit}', 'refs/tags/$ref^{commit}'];
-    final matches = <String>[];
-    for (final candidate in candidates) {
-      final result = await _git(
-        session,
-        ['rev-parse', '--verify', candidate],
-        workingDirectory: repository.path,
-        borrowed: borrowed,
-      );
-      if (result.exitCode == 0) matches.add(result.text.trim());
-    }
-    if (matches.length == 1) return matches.single;
-    if (matches.length > 1) {
-      throw WayfinderProfileResolutionException(
-        'Profile ref $ref is ambiguous between a branch and a tag.',
-      );
-    }
-    return null;
-  }
-
-  Directory _repositoryCache(String git) => Directory(
-    p.join(
-      dataDirectory.path,
-      'profiles',
-      sha256.convert(utf8.encode(git)).toString(),
-    ),
-  );
-
   /// Where a plan keeps the package file of [path] at [commit]. A commit
   /// fixes the file, so one copy serves every source that reaches it.
   File _snapshotFile(String commit, String path) => File(
@@ -2431,18 +2058,6 @@ final class WayfinderProfileResolver {
       '${sha256.convert(utf8.encode('$commit\u0000$path'))}.json',
     ),
   );
-
-  static String _gitLocation(String git, String projectRoot) =>
-      WayfinderProfileSource.locationOf(git, projectRoot: projectRoot);
-
-  static final _commitRef = RegExp(r'^[0-9a-fA-F]{7,40}$');
-
-  static bool _plainRelativePath(String path) =>
-      !path.contains(r'\') &&
-      !RegExp(r'^[A-Za-z]:').hasMatch(path) &&
-      path
-          .split('/')
-          .every((segment) => !const {'', '.', '..'}.contains(segment));
 
   /// [locked]'s package from the file a plan kept, without Git.
   Future<ProfilePackage> _readCached(LockedPackage locked) async =>
@@ -2455,16 +2070,12 @@ final class WayfinderProfileResolver {
   /// Every file of [locked]'s skill directory [skill] at its locked commit,
   /// read from the borrowed repository or managed mirror the plan resolved.
   /// Managed mirrors are read under their lock.
-  /// Only regular files at plain relative paths are installed: a symlink or
-  /// submodule could point outside the skill, and git stores tree entry
-  /// names such as `..` verbatim, so a crafted tree could name a path
-  /// outside it.
   Future<List<SkillFile>> _skillFiles(
     LockedPackage locked,
     String skill,
     _Session session,
-  ) => _withSource(
-    locked.source,
+  ) => _mirrors.withSource(
+    GitSource.profile(locked.source),
     session,
     (repository, _, borrowed) =>
         _readSkillFiles(repository, locked, skill, session, borrowed: borrowed),
@@ -2482,59 +2093,34 @@ final class WayfinderProfileResolver {
     final tree = p.posix.join(locked.path, skill);
     final origin =
         'Profile ${locked.id} skill $tree at ${locked.git} (${locked.commit})';
-    final listing = await _git(
-      session,
-      ['ls-tree', '--full-tree', '-r', '-z', '${locked.commit}:$tree'],
-      workingDirectory: repository.path,
-      borrowed: borrowed,
-    );
-    if (listing.exitCode != 0) {
-      if (borrowed &&
-          await _borrowedPathHasType(
-            repository,
-            locked.commit,
-            tree,
-            'tree',
-            session,
-          )) {
-        throw const _BorrowedObjectUnavailable();
-      }
-      throw WayfinderProfileResolutionException('$origin is not a directory.');
-    }
     final files = <SkillFile>[];
-    for (final entry in listing.text.split('\x00')) {
-      if (entry.isEmpty) continue;
-      final tab = entry.indexOf('\t');
-      final [mode, _, object] = entry.substring(0, tab).split(' ');
-      final path = entry.substring(tab + 1);
-      if (!_plainRelativePath(path)) {
-        throw WayfinderProfileResolutionException(
-          '$origin holds ${jsonEncode(path)}, which is not a path inside the '
-          'skill.',
-        );
-      }
-      if (mode != '100644' && mode != '100755') {
-        throw WayfinderProfileResolutionException(
-          '$origin holds $path, which is not a regular file.',
-        );
-      }
+    for (final (:path, :object, size: _, :executable)
+        in await _mirrors.listFiles(
+          repository,
+          locked.commit,
+          tree,
+          session,
+          borrowed: borrowed,
+          origin: origin,
+          container: 'skill',
+        )) {
       if (path == ProfileSkills.marker) {
         throw WayfinderProfileResolutionException(
           '$origin holds $path, which is the marker wayfinder writes to own '
           'the installed directory.',
         );
       }
-      final blob = await _git(
+      final blob = await _mirrors.git(
         session,
         ['cat-file', 'blob', object],
         workingDirectory: repository.path,
         borrowed: borrowed,
       );
       if (borrowed && blob.exitCode != 0) {
-        throw const _BorrowedObjectUnavailable();
+        throw const BorrowedObjectUnavailable();
       }
-      _checkGit(blob, 'read $origin/$path');
-      files.add((path: path, bytes: blob.stdout, executable: mode == '100755'));
+      SourceMirrors.check(blob, 'read $origin/$path');
+      files.add((path: path, bytes: blob.stdout, executable: executable));
     }
     final manifest = files.where((file) => file.path == 'SKILL.md').firstOrNull;
     if (manifest == null) {
@@ -2581,7 +2167,7 @@ final class WayfinderProfileResolver {
     bool borrowed = false,
   }) async {
     final origin = _packageOrigin(source, commit);
-    final result = await _git(
+    final result = await _mirrors.git(
       session,
       ['show', '$commit:${source.path}/wayfinder-profile.json'],
       workingDirectory: repository.path,
@@ -2589,14 +2175,15 @@ final class WayfinderProfileResolver {
     );
     if (result.exitCode != 0) {
       if (borrowed &&
-          await _borrowedPathHasType(
+          await _mirrors.pathHasType(
             repository,
             commit,
             '${source.path}/wayfinder-profile.json',
             'blob',
             session,
+            borrowed: true,
           )) {
-        throw const _BorrowedObjectUnavailable();
+        throw const BorrowedObjectUnavailable();
       }
       throw WayfinderProfileResolutionException(
         '$origin has no package at ${source.path}/wayfinder-profile.json.',
@@ -2667,10 +2254,10 @@ final class WayfinderProfileResolver {
 
   static Future<void> _saveSnapshot(File file, List<int> bytes) async {
     final current = await _readBytes(file);
-    if (current == null || !_sameBytes(current, bytes)) {
+    if (current == null || !_same(current, bytes)) {
       await file.parent.create(recursive: true);
       try {
-        await _replace(file, bytes);
+        await replaceFile(file, bytes);
       } on FileSystemException {
         // A snapshot's name fixes its bytes, so a concurrent resolver may
         // already have written them. Windows refuses a rename over a file
@@ -2682,10 +2269,13 @@ final class WayfinderProfileResolver {
         } on FileSystemException {
           now = null;
         }
-        if (now == null || !_sameBytes(now, bytes)) rethrow;
+        if (now == null || !_same(now, bytes)) rethrow;
       }
     }
   }
+
+  static bool _same(List<int>? left, List<int>? right) =>
+      const ListEquality<int>().equals(left, right);
 
   static Future<List<int>?> _readBytes(File file) async {
     try {
@@ -2695,26 +2285,8 @@ final class WayfinderProfileResolver {
     }
   }
 
-  /// [file]'s bytes for [relock]: null when it is absent, and
-  /// [ProfileRelockFailedException] when it cannot be read.
-  static Future<List<int>?> _relockRead(File file) async {
-    try {
-      return await _readBytes(file);
-    } on FileSystemException catch (error) {
-      throw ProfileRelockFailedException._of(error);
-    }
-  }
-
-  static bool _sameBytes(List<int> left, List<int> right) {
-    if (left.length != right.length) return false;
-    for (var index = 0; index < left.length; index++) {
-      if (left[index] != right[index]) return false;
-    }
-    return true;
-  }
-
   Future<ProfileLock?> _readLock(File file) async =>
-      _parseLock(await _readBytes(file));
+      parseProfileLock(await _readBytes(file));
 
   /// The `wayfinder.lock` of [projectRoot], read once for everything one
   /// [status] or [select] reports: the parsed lock, null when there is none
@@ -2729,48 +2301,90 @@ final class WayfinderProfileResolver {
       return (lock: null, error: error);
     }
   }
+}
 
-  /// The text of `wayfinder.lock` for [lock], as `get` and `relock` write
-  /// it.
-  static String _lockTextOf(ProfileLock lock) =>
-      '${const JsonEncoder.withIndent('  ').convert(lock.toJson())}\n';
+/// The mirrors [resolver] keeps, which knowledge sources share.
+SourceMirrors mirrorsOf(WayfinderProfileResolver resolver) => resolver._mirrors;
 
-  static ProfileLock? _parseLock(List<int>? bytes) {
-    if (bytes == null) return null;
-    try {
-      return ProfileLock.tryParse(jsonDecode(utf8.decode(bytes)));
-    } on FormatException {
-      return null;
+/// The text of `wayfinder.lock` for [lock], as every operation writes it.
+String profileLockText(ProfileLock lock) =>
+    '${const JsonEncoder.withIndent('  ').convert(lock.toJson())}\n';
+
+/// The lock [bytes] hold; null for no bytes or anything but a lock.
+ProfileLock? parseProfileLock(List<int>? bytes) {
+  if (bytes == null) return null;
+  try {
+    return ProfileLock.tryParse(jsonDecode(utf8.decode(bytes)));
+  } on FormatException {
+    return null;
+  }
+}
+
+/// Whether [lock] pins exactly the Profile chains of [configuration].
+bool pinsProfilesOf(String configuration, ProfileLock lock) =>
+    WayfinderProfileResolver._profileChange(
+      configuration,
+      WayfinderProjectConfig.parse(configuration),
+      lock,
+    ) ==
+    null;
+
+/// Replaces `wayfinder.json` and `wayfinder.lock` together, each through a
+/// temporary file beside it, where [ProjectFileEdit.to] differs from
+/// [ProjectFileEdit.from]; null stands for no file. Throws
+/// `resolution-stale` before writing when a file no longer holds `from`,
+/// which only a writer that holds no lock, such as an editor, can cause.
+/// Once a write fails, each file already written gets its bytes back where
+/// the file system allows ([ProfileRelockFailedException]).
+Future<void> replaceProjectFiles(List<ProjectFileEdit> edits) async {
+  Future<void> put(File file, List<int>? bytes) async =>
+      bytes == null ? await file.delete() : await replaceFile(file, bytes);
+  for (final (:file, :from, to: _) in edits) {
+    if (!WayfinderProfileResolver._same(await _readProjectFile(file), from)) {
+      throw WayfinderProfileResolver._stale(p.basename(file.path));
     }
   }
-
-  /// Replaces [file] with [bytes] through a temporary file beside it, so a
-  /// failed write leaves it as it was.
-  static Future<void> _replace(
-    File file,
-    List<int> bytes, {
-    Future<void> Function()? beforeRename,
-  }) async {
-    // Writers in the same process can start in the same clock tick.
-    final suffix = Random.secure().nextInt(1 << 32);
-    final temp = File('${file.path}.tmp-$pid-$suffix');
-    await temp.create(exclusive: true);
-    try {
-      await temp.writeAsBytes(bytes, flush: true);
-      await beforeRename?.call();
-      await temp.rename(file.path);
-    } on Object {
-      if (await temp.exists()) await temp.delete();
-      rethrow;
+  final written = <ProjectFileEdit>[];
+  try {
+    for (final edit in edits) {
+      if (WayfinderProfileResolver._same(edit.from, edit.to)) continue;
+      await put(edit.file, edit.to);
+      written.add(edit);
     }
-  }
-
-  void _checkGit(GitResult result, String action) {
-    if (result.exitCode != 0) {
-      throw WayfinderProfileResolutionException(
-        '$action failed (git exit ${result.exitCode}). Check the source and ref.',
+  } on Object catch (error) {
+    // Give each file already written its bytes back; the error that
+    // stopped the write is the one to report.
+    final changed = <String>[];
+    for (final (:file, :from, to: _) in written) {
+      try {
+        await put(file, from);
+      } on FileSystemException {
+        changed.add(file.path);
+      }
+    }
+    if (error is FileSystemException) {
+      throw ProfileRelockFailedException._of(error, changed: changed);
+    }
+    if (changed.isNotEmpty) {
+      throw ProfileRelockFailedException(
+        'Changing the project failed ($error), and giving '
+        '${changed.join(' and ')} its original bytes back failed too.',
+        changed: changed,
       );
     }
+    rethrow;
+  }
+}
+
+typedef ProjectFileEdit = ({File file, List<int>? from, List<int>? to});
+
+/// [file]'s bytes: null when it is absent, and
+/// [ProfileRelockFailedException] when it cannot be read.
+Future<List<int>?> _readProjectFile(File file) async {
+  try {
+    return await WayfinderProfileResolver._readBytes(file);
+  } on FileSystemException catch (error) {
+    throw ProfileRelockFailedException._of(error);
   }
 }
 
@@ -2965,101 +2579,54 @@ resolveSourcePackage(
     ref: ref ?? 'HEAD',
     path: path,
   );
-  final package = await resolver._withSource(requested, session, (
-    repository,
-    commit,
-    borrowed,
-  ) async {
-    final source = WayfinderProfileSource(
-      git: git,
-      ref: ref ?? commit,
-      path: path,
-    );
-    final origin = WayfinderProfileResolver._packageOrigin(source, commit);
-    final result = await resolver._git(
-      session,
-      ['show', '$commit:$path/wayfinder-profile.json'],
-      workingDirectory: repository.path,
-      borrowed: borrowed,
-    );
-    if (result.exitCode != 0) {
-      if (borrowed &&
-          await resolver._borrowedPathHasType(
-            repository,
-            commit,
-            '$path/wayfinder-profile.json',
-            'blob',
-            session,
-          )) {
-        throw const _BorrowedObjectUnavailable();
-      }
-      throw WayfinderProfileResolutionException(
-        '$origin has no package at $path/wayfinder-profile.json.',
+  final package = await resolver._mirrors.withSource(
+    GitSource.profile(requested),
+    session,
+    (repository, commit, borrowed) async {
+      final source = WayfinderProfileSource(
+        git: git,
+        ref: ref ?? commit,
+        path: path,
       );
-    }
-    return SourcePackage(
-      git: git,
-      ref: source.ref,
-      path: path,
-      commit: commit,
-      id:
-          _declaredId(result.stdout) ??
-          (await resolver._parsePackage(result.stdout, origin)).id,
-    );
-  }, defaultBranch: ref == null);
+      final origin = WayfinderProfileResolver._packageOrigin(source, commit);
+      final result = await resolver._mirrors.git(
+        session,
+        ['show', '$commit:$path/wayfinder-profile.json'],
+        workingDirectory: repository.path,
+        borrowed: borrowed,
+      );
+      if (result.exitCode != 0) {
+        if (borrowed &&
+            await resolver._mirrors.pathHasType(
+              repository,
+              commit,
+              '$path/wayfinder-profile.json',
+              'blob',
+              session,
+              borrowed: true,
+            )) {
+          throw const BorrowedObjectUnavailable();
+        }
+        throw WayfinderProfileResolutionException(
+          '$origin has no package at $path/wayfinder-profile.json.',
+        );
+      }
+      return SourcePackage(
+        git: git,
+        ref: source.ref,
+        path: path,
+        commit: commit,
+        id:
+            _declaredId(result.stdout) ??
+            (await resolver._parsePackage(result.stdout, origin)).id,
+      );
+    },
+    defaultBranch: ref == null,
+  );
   return (
     package: package,
     fetches: List<ProfileFetch>.unmodifiable(session.fetches),
   );
-}
-
-/// Points [mirror]'s HEAD at the default branch `origin` advertises now.
-Future<void> _pinMirrorHead(
-  WayfinderProfileResolver resolver,
-  _Session session,
-  Directory mirror,
-  String git,
-) async {
-  final listed = await resolver._git(session, [
-    'ls-remote',
-    '--symref',
-    'origin',
-    'HEAD',
-  ], workingDirectory: mirror.path);
-  resolver._checkGit(listed, 'read the default branch of Profile source $git');
-  final ref = _remoteHeadRef(listed.text);
-  if (ref == null) {
-    throw WayfinderProfileResolutionException(
-      'Profile source $git has no default branch to resolve. Name a ref.',
-    );
-  }
-  final pinned = await resolver._git(session, [
-    'symbolic-ref',
-    'HEAD',
-    ref,
-  ], workingDirectory: mirror.path);
-  resolver._checkGit(
-    pinned,
-    'record the default branch of Profile source $git',
-  );
-}
-
-/// `refs/heads/main` from `git ls-remote --symref`, or null when the remote
-/// advertises no symbolic branch HEAD.
-String? _remoteHeadRef(String text) {
-  for (final line in const LineSplitter().convert(text)) {
-    if (!line.startsWith('ref:')) continue;
-    final tab = line.indexOf('\t');
-    final ref = (tab == -1 ? line : line.substring(0, tab))
-        .substring('ref:'.length)
-        .trim();
-    if (ref.startsWith('refs/heads/') &&
-        !ref.contains('..') &&
-        !ref.endsWith('/')) {
-      return ref;
-    }
-  }
-  return null;
 }
 
 /// The `id` the package JSON [bytes] declare, or null when they declare
@@ -3157,7 +2724,7 @@ final class ProfileResolutionBusyException extends WayfinderException {
     : projectRoot = null,
       super(
         'resolution-busy',
-        'Another wayfinder process held the Profile source $source for '
+        'Another wayfinder process held the source $source for '
             '${waited.inSeconds} seconds. Retry when it finishes.',
       );
 
@@ -3171,72 +2738,31 @@ final class ProfileResolutionBusyException extends WayfinderException {
 /// it does not parse, and [error] set when it could not be read.
 typedef _LockRead = ({ProfileLock? lock, FileSystemException? error});
 
-/// A borrowed object disappeared or was never locally available. Only this
-/// failure permits retrying object reads in an existing managed mirror.
-final class _BorrowedObjectUnavailable implements Exception {
-  const _BorrowedObjectUnavailable();
-}
-
-final class _Session {
+final class _Session extends SourceSession {
   _Session({
-    required this.projectRoot,
+    required super.projectRoot,
     required this.upgrade,
     required this.previous,
-    required this.cancel,
-    this.offline = false,
-    this.allowFetch,
+    required super.cancel,
+    super.offline,
+    super.allowFetch,
     this.lockedOnly = false,
     this.pinned,
   });
 
-  final String projectRoot;
   final bool upgrade;
   final ProfileLock? previous;
-  final WayfinderCancellation? cancel;
 
   /// Resolve each source at the commit [previous] pins for it, and refuse
   /// a source it pins none for, so the lock stays as it is.
   final bool lockedOnly;
 
-  /// Refuse to reach the network: a cached mirror is read as it is, without
-  /// refreshing a branch or tag, and [fetch] throws `fetch-required`.
-  final bool offline;
-
-  /// Decides each fetch when not [offline]; null allows every one.
-  final ProfileFetchPolicy? allowFetch;
-
   /// A source a caller already resolved for this plan, read at its commit
   /// without resolving its ref again, so planning fetches it once.
   final SourcePackage? pinned;
 
-  bool get fetched => fetches.isNotEmpty;
-
-  /// Each clone or refresh, in order.
-  final fetches = <ProfileFetch>[];
-
   /// Each package file read, by cache path, with the SHA-256 of its bytes.
   final snapshots = <String, String>{};
-
-  /// Records a fetch of [source] that is about to run, or throws
-  /// [ProfileFetchRequiredException] when [offline] or [allowFetch] refuses
-  /// it.
-  void fetch(
-    ProfileFetchKind kind,
-    WayfinderProfileSource source,
-    String location, {
-    bool defaultBranch = false,
-  }) {
-    final fetch = ProfileFetch(
-      kind: kind,
-      git: source.git,
-      location: location,
-      ref: defaultBranch ? null : source.ref,
-    );
-    if (offline || !(allowFetch?.call(fetch) ?? true)) {
-      throw ProfileFetchRequiredException(fetch, offline: offline);
-    }
-    fetches.add(fetch);
-  }
 }
 
 /// The validation the CLI and MCP server share: [resolver]'s selection for

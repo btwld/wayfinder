@@ -103,7 +103,10 @@ void main() {
       ),
       (['./'], '$field must name a directory inside the repository.'),
       (['a', './a/'], '$field contains duplicate path ./a/.'),
-      (['a', 'a/b'], 'Configured bundle paths must not be nested.'),
+      (
+        ['a', 'a/b'],
+        'The paths of knowledge_sources.handbook.bundles must not be nested.',
+      ),
     ]) {
       expect(
         () => _parse({'handbook': _source(bundles: bundles)}),

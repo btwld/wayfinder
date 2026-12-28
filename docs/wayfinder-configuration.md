@@ -134,10 +134,28 @@ conventional `knowledge/` directory, if there is one, still counts as its
 own bundle.
 
 `wayfinder.lock` pins each source to one commit, as described in
-[Sources and lockfile](#sources-and-lockfile). This release reads and keeps
-that commit but does not fetch it yet: `get` fails and leaves the lock as it
-was when a source has none. An older Wayfinder refuses a file with
-`knowledge_sources`.
+[Sources and lockfile](#sources-and-lockfile). An older Wayfinder refuses a
+file with `knowledge_sources`.
+
+`wayfinder get` writes the chosen bundles at that commit into the project,
+at `.wayfinder/knowledge/<source id>/<bundle path>`. `index`, `search`,
+`lookup`, `query` and the MCP tools read those copies beside the project's
+own bundles. A copied bundle is named `<source id>/<folder name>`, such as
+`handbook/product`. `validate` covers only the project's own bundles.
+
+- **Commit** `wayfinder.json` and `wayfinder.lock`, not the copies.
+  Wayfinder writes `.wayfinder/knowledge/.gitignore`, which ignores the
+  copies and itself. After a clone or a pull, run `get` again.
+- **Do not edit a copy.** Its `.wayfinder-knowledge` file names the source,
+  the commit and the bundles. `get` rewrites a copy that names other ones and
+  leaves a current copy alone. It refuses to replace a directory without
+  that file.
+- **A source that fails leaves the others.** `get` keeps the commit the lock
+  pins and the copy it has, names the source and the reason, and exits
+  with 2. Reading commands warn about a source whose copy is missing or
+  differs from the lock, and read the rest.
+- **Limits.** Wayfinder copies at most 5,000 files and 64 MiB from one
+  source. It refuses a bundle that holds a symbolic link or a submodule.
 
 ## Project vocabulary
 
@@ -437,7 +455,7 @@ Profile:
 ```
 
 A changed Profile leaves the commit of every knowledge source as it was, and
-the other way round.
+the other way round. `upgrade` moves both.
 
 The hash is computed from canonical JSON, so formatting-only edits do not
 invalidate the lock. A semantic change to `wayfinder.json` makes it stale.
@@ -450,7 +468,7 @@ and fetched objects remain in the local cache.
 The command surface is deliberately small:
 
 ```text
-wayfinder get [project]        # resolve declared refs, write the lock, install skills
+wayfinder get [project]        # resolve declared refs, write the lock, install skills and knowledge copies
 wayfinder upgrade [project]    # deliberately advance a branch or tag
 wayfinder validate ./knowledge # read current lock/cache; never fetch or write
 ```

@@ -1,3 +1,12 @@
+# Unreleased
+
+- `get` and `upgrade` copy the knowledge bundles that `wayfinder.json` names
+  in other repositories into `.wayfinder/knowledge/`. A source that fails
+  is reported, leaves the others, and makes the command exit with 2.
+- `index`, `search`, `lookup`, `query` and the MCP tools read those copies.
+  They name each source without a current copy. MCP `validate` covers only
+  the project's own bundles.
+
 # 0.5.1
 
 - Native installers record successful activations and keep the current and

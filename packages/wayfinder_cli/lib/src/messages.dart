@@ -34,9 +34,23 @@ String commandMessage(WayfinderException error, {bool indexing = false}) =>
           '${error.message} Point WAYFINDER_EMBEDDING_MODEL at a verified '
               'copy of the model or reinstall the complete Wayfinder bundle.',
         'resolution-stale' => '${error.message} Run wayfinder get again.',
+        'knowledge-source-unlocked' ||
+        'knowledge-copy-missing' ||
+        'knowledge-copy-stale' => '${error.message} Run wayfinder get.',
+        'knowledge-copy-unowned' =>
+          '${error.message} Move it aside and run wayfinder get.',
+        'knowledge-commit-unavailable' =>
+          '${error.message} ${_run(DiagnosticRemedy.upgradeProfiles)}',
         _ => error.message,
       },
     };
+
+/// The problem of each of [sources] that has one, as the command and the MCP
+/// server report it.
+List<String> knowledgeSourceProblems(List<KnowledgeSourceStatus> sources) => [
+  for (final KnowledgeSourceStatus(:id, :problem) in sources)
+    if (problem != null) 'Knowledge source $id: ${commandMessage(problem)}',
+];
 
 /// The message the command and the MCP server report for [diagnostic]: the
 /// engine's sentence, plus what to run for its remedy. A lock that an edit
