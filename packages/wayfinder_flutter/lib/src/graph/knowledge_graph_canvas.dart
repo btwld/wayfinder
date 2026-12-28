@@ -380,7 +380,8 @@ final class KnowledgeGraphCanvasState extends State<KnowledgeGraphCanvas>
     return low;
   }
 
-  /// Candidate frames above or beside the legend, respecting text direction.
+  /// Candidate frames in [canvas] above or beside the legend, respecting text
+  /// direction.
   List<Rect> _frames(Rect canvas) {
     return _legendSize.isEmpty
         ? [canvas]
@@ -390,19 +391,28 @@ final class KnowledgeGraphCanvasState extends State<KnowledgeGraphCanvas>
               canvas.left,
               canvas.top,
               canvas.right,
-              _size.height - _legendInset - _legendSize.height - _legendGap,
+              math.min(
+                canvas.bottom,
+                _size.height - _legendInset - _legendSize.height - _legendGap,
+              ),
             ),
             // Beside it, on the side away from the legend.
             if (_textDirection == TextDirection.rtl)
               Rect.fromLTRB(
                 canvas.left,
                 canvas.top,
-                _size.width - _legendInset - _legendSize.width - _legendGap,
+                math.min(
+                  canvas.right,
+                  _size.width - _legendInset - _legendSize.width - _legendGap,
+                ),
                 canvas.bottom,
               )
             else
               Rect.fromLTRB(
-                _legendInset + _legendSize.width + _legendGap,
+                math.max(
+                  canvas.left,
+                  _legendInset + _legendSize.width + _legendGap,
+                ),
                 canvas.top,
                 canvas.right,
                 canvas.bottom,

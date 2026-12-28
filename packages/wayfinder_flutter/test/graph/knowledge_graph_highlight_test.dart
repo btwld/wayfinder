@@ -71,6 +71,7 @@ Future<void> _pump(
   String? activeId = 'A',
   String? openId = 'A',
   bool showLegend = false,
+  EdgeInsets fitPadding = const EdgeInsets.all(24),
   KnowledgeSeverity? attention,
   int Function(KnowledgeGraphSceneNode node)? brokenLinksOf,
   Widget Function(BuildContext, KnowledgeGraphCanvasState)? controls,
@@ -90,6 +91,7 @@ Future<void> _pump(
               activeId: activeId,
               openId: openId,
               showLegend: showLegend,
+              fitPadding: fitPadding,
               attentionOf: (_) => attention,
               brokenLinksOf: brokenLinksOf,
               controlsBuilder: controls,
@@ -361,6 +363,28 @@ void main() {
     expect(aspect(), closeTo(wide, 0.001), reason: 'a resize only fits');
     await _pump(tester, _square(height: 201));
     expect(aspect(), lessThan(0.6), reason: 'a new layout takes the shape');
+  });
+
+  testWidgets('Fit keeps the room the host asks for, with a legend too', (
+    tester,
+  ) async {
+    const padding = EdgeInsets.fromLTRB(24, 24, 24, 300);
+    for (final showLegend in [false, true]) {
+      await _pump(
+        tester,
+        _square(),
+        showLegend: showLegend,
+        fitPadding: padding,
+      );
+      _state(tester).fit();
+      await tester.pumpAndSettle();
+      final room = padding.deflateRect(
+        tester.getRect(find.byType(KnowledgeGraphCanvas)),
+      );
+      for (final id in ['A', 'B', 'C', 'D']) {
+        expect(room.contains(at(tester, id)), isTrue, reason: id);
+      }
+    }
   });
 
   testWidgets('the host draws the controls and moves the zoom with them', (
