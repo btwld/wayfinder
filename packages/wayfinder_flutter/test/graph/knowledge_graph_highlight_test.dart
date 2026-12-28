@@ -1,3 +1,4 @@
+import 'dart:math' as math;
 import 'dart:typed_data';
 import 'dart:ui' as ui;
 
@@ -6,6 +7,7 @@ import 'package:flutter/rendering.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter/widgets.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:wayfinder_flutter/src/graph/knowledge_graph_names.dart';
 import 'package:wayfinder_flutter/src/graph/knowledge_graph_painter.dart';
 import 'package:wayfinder_flutter/wayfinder_flutter.dart';
 
@@ -213,6 +215,118 @@ void main() {
     expect(_painter(tester).names, same(names));
     await _pump(tester, scene, activeId: 'C');
     expect(_painter(tester).names, same(names));
+    // The ring moves, and names keep clear of it.
+    await _pump(tester, scene, activeId: 'C', openId: 'C');
+    expect(_painter(tester).names, isNot(same(names)));
+  });
+
+  testWidgets('an arrowhead stands at each end that is linked to', (
+    tester,
+  ) async {
+    final scene = _square();
+    // Beside the line, 7 px behind where the tip is: only an arrowhead is as
+    // wide there.
+    Future<Color> arrow(String id, double direction) {
+      final radius = knowledgeGraphNodeRadius(scene, scene.indexById[id]!, 1);
+      final back = radius + knowledgeGraphArrowGap + 7;
+      return _colorAt(
+        tester,
+        at(tester, id) + Offset(back * direction, 4),
+        reach: 0,
+      );
+    }
+
+    await _pump(tester, scene, openId: null);
+    expect(await arrow('A', 1), _background);
+    expect(await arrow('B', -1), isNot(_background));
+    expect(await arrow('D', -1), _background, reason: 'not highlighted');
+    await _pump(tester, scene, openId: null, activeId: 'C');
+    expect(await arrow('C', 1), isNot(_background));
+    expect(await arrow('D', -1), isNot(_background));
+    // Names make room for the same arrowheads, highlighted or not.
+    final names = _painter(tester).names;
+    const right = KnowledgeGraphNameSide.right;
+    expect(names.gapAt(scene.indexById['A']!, right), knowledgeGraphNameGap);
+    expect(
+      names.gapAt(scene.indexById['C']!, right),
+      knowledgeGraphNameArrowGap,
+    );
+  });
+
+  testWidgets('no piece of a line shows between a dot and its name', (
+    tester,
+  ) async {
+    // Lines leave the middle dot in every direction, so some go under its
+    // name whatever its side.
+    const count = 24;
+    await _pump(
+      tester,
+      KnowledgeGraphScene(
+        query: const KnowledgeGraphQuery(scope: KnowledgeGraphScope.whole),
+        nodes: [_node('Middle'), for (var i = 0; i < count; i++) _node('$i')],
+        links: [
+          for (var i = 0; i < count; i++)
+            KnowledgeGraphSceneLink(
+              source: 0,
+              target: i + 1,
+              edges: const [
+                KnowledgeGraphSceneEdge(origin: KnowledgeLinkOrigin.body),
+              ],
+            ),
+        ],
+        positions: Float64List.fromList([
+          0,
+          0,
+          for (var i = 0; i < count; i++) ...[
+            200 * math.cos(2 * math.pi * i / count),
+            200 * math.sin(2 * math.pi * i / count),
+          ],
+        ]),
+        focus: null,
+      ),
+      activeId: null,
+      openId: null,
+    );
+    final names = _painter(tester).names;
+    final side = names.sideOf(0)!;
+    final dot = at(tester, 'Middle');
+    final box = names.boxAt(0, side).shift(dot - names.dots[0]);
+    final (near, far) = switch (side) {
+      KnowledgeGraphNameSide.below => (box.topLeft, box.topRight),
+      KnowledgeGraphNameSide.above => (box.bottomLeft, box.bottomRight),
+      KnowledgeGraphNameSide.right => (box.topLeft, box.bottomLeft),
+      KnowledgeGraphNameSide.left => (box.topRight, box.bottomRight),
+    };
+    final boundary = tester.renderObject<RenderRepaintBoundary>(
+      find.byKey(_boundary),
+    );
+    final (data, width) = (await tester.runAsync(() async {
+      final image = await boundary.toImage();
+      final data = await image.toByteData(
+        format: ui.ImageByteFormat.rawStraightRgba,
+      );
+      final width = image.width;
+      image.dispose();
+      return (data!, width);
+    }))!;
+    var checked = 0;
+    for (var across = 0.05; across < 0.96; across += 0.01) {
+      final end = Offset.lerp(near, far, across)!;
+      final length = (end - dot).distance;
+      for (var d = names.radii[0] + 2; d < length; d += 0.5) {
+        final point = Offset.lerp(dot, end, d / length)!;
+        final pixel = data.getUint32(
+          (point.dy.floor() * width + point.dx.floor()) * 4,
+        );
+        expect(
+          Color((pixel >> 8) | 0xFF000000).computeLuminance(),
+          lessThan(0.01),
+          reason: '$point',
+        );
+        checked++;
+      }
+    }
+    expect(checked, greaterThan(100));
   });
 
   testWidgets('names are placed once a wheel zoom rests, not on each step', (

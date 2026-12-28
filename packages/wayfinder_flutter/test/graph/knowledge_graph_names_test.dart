@@ -8,12 +8,14 @@ const _side = KnowledgeGraphNameSide.values;
 KnowledgeGraphNames _place(
   List<Offset> dots, {
   List<(int, int)> lines = const [],
+  List<(int, int)> arrows = const [],
   Rect frame = const Rect.fromLTWH(0, 0, 400, 400),
 }) => KnowledgeGraphNames(
   dots: dots,
   radii: [for (final _ in dots) 4],
   sizes: [for (final _ in dots) const Size(100, 16)],
   lines: lines,
+  arrows: arrows,
   frame: frame,
   order: [for (var i = 0; i < dots.length; i++) i],
 );
@@ -76,6 +78,33 @@ void main() {
         );
       }
     }
+  });
+
+  test('a name makes room for an arrowhead that can stand under it', () {
+    const down = Offset(200, 390), right = Offset(390, 200);
+    const below = KnowledgeGraphNameSide.below;
+    final names = _place(
+      [middle, down, right],
+      lines: [(1, 0), (0, 2)],
+      arrows: [(1, 0), (0, 2)],
+    );
+    // 3 px to the tip, 8 px of arrowhead and 3 px free.
+    expect(names.gapAt(0, below), 14);
+    expect(names.boxAt(0, below).top, middle.dy + 4 + 14);
+    // The other line ends here without an arrowhead, and one from the right
+    // stays clear of a name below.
+    expect(names.gapAt(0, KnowledgeGraphNameSide.right), 4);
+    expect(names.gapAt(2, below), 4);
+    expect(names.gapAt(2, KnowledgeGraphNameSide.left), 14);
+  });
+
+  test('a name tries each side with the room it needs there', () {
+    // The dot at the lower right is clear of a name 4 px below, not 14 px.
+    const near = Offset(230, 230), down = Offset(200, 390);
+    KnowledgeGraphNameSide? side(List<(int, int)> arrows) =>
+        _place([middle, near, down], arrows: arrows).sideOf(0);
+    expect(side(const []), KnowledgeGraphNameSide.below);
+    expect(side(const [(2, 0)]), KnowledgeGraphNameSide.above);
   });
 
   test('a name with no free side hides until it must show', () {

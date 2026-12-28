@@ -281,13 +281,13 @@ final class KnowledgeGraphPainter extends CustomPainter {
       final unit = delta / length;
       var start = edges[link.source], end = length - edges[link.target];
       if (strong) {
-        const reach = _arrowGap + _arrowLength;
+        const reach = knowledgeGraphArrowGap + knowledgeGraphArrowLength;
         if (end - start > reach) {
-          _arrow(arrows, a + unit * (end - _arrowGap), unit);
+          _arrow(arrows, a + unit * (end - knowledgeGraphArrowGap), unit);
           end -= reach;
         }
         if (link.backward && end - start > reach) {
-          _arrow(arrows, a + unit * (start + _arrowGap), -unit);
+          _arrow(arrows, a + unit * (start + knowledgeGraphArrowGap), -unit);
           start += reach;
         }
       }
@@ -322,32 +322,56 @@ final class KnowledgeGraphPainter extends CustomPainter {
       ..drawPath(strongSolid, strongLine)
       ..drawPath(strongDashed, strongLine);
 
-    // The selected name last: it shows even where no side was free.
-    for (var i = 0; i < scene.nodes.length; i++) {
-      if (i != activeIndex) {
-        _name(
-          canvas,
-          screen,
-          i,
-          positions[i],
-          radii[i],
-          edges[i],
-          active,
-          standing,
-        );
-      }
-    }
-    if (activeIndex case final i?) {
-      _name(
-        canvas,
-        screen,
+    // The selected name last: it shows even where no side was free. The card
+    // of the node under the pointer has its title instead.
+    final shown = [
+      for (var i = 0; i < scene.nodes.length; i++)
+        if (i != activeIndex) i,
+      ?activeIndex,
+    ].where((i) => screen.contains(positions[i]) && i != hoveredNode);
+    final background = Paint()..color = theme.background;
+    final named = <(TextPainter, Rect)>[];
+    for (final i in shown) {
+      final side = i == activeIndex ? names.forcedSideOf(i) : names.sideOf(i);
+      if (side == null) continue;
+      final text = labels.get(
         i,
-        positions[i],
-        radii[i],
-        edges[i],
-        active,
-        standing,
+        scene.nodes[i].title,
+        i == active
+            ? KnowledgeGraphLabelTone.active
+            : standing.contains(i)
+            ? KnowledgeGraphLabelTone.linked
+            : KnowledgeGraphLabelTone.quiet,
+        side,
+        theme,
+        textScaler,
+        textDirection,
       );
+      final box = knowledgeGraphNameBox(
+        positions[i],
+        edges[i],
+        text.size,
+        side,
+        gap: names.gapAt(i, side),
+      );
+      named.add((text, box));
+      // A line that goes under the name stops at the dot, so no piece of it
+      // shows between them. All of these come before the first name, since
+      // one may reach under the name of another dot.
+      final (near, far) = switch (side) {
+        KnowledgeGraphNameSide.below => (box.topLeft, box.topRight),
+        KnowledgeGraphNameSide.above => (box.bottomLeft, box.bottomRight),
+        KnowledgeGraphNameSide.right => (box.topLeft, box.bottomLeft),
+        KnowledgeGraphNameSide.left => (box.topRight, box.bottomRight),
+      };
+      canvas.drawPath(
+        Path()..addPolygon([positions[i], near, far], true),
+        background,
+      );
+    }
+    for (final (text, box) in named) {
+      canvas.drawRect(box, background);
+      text.paint(canvas, box.topLeft.translate(knowledgeGraphNamePadding, 0));
     }
 
     canvas.drawPath(arrows, Paint()..color = theme.foreground);
@@ -363,65 +387,6 @@ final class KnowledgeGraphPainter extends CustomPainter {
         active: i == active,
       );
     }
-  }
-
-  void _name(
-    Canvas canvas,
-    Rect screen,
-    int i,
-    Offset at,
-    double radius,
-    double edge,
-    int? active,
-    Set<int> standing,
-  ) {
-    // The card of the node under the pointer has its title.
-    if (!screen.contains(at) || i == hover.value?.node) return;
-    final side = i == activeIndex ? names.forcedSideOf(i) : names.sideOf(i);
-    if (side == null) return;
-    final text = labels.get(
-      i,
-      scene.nodes[i].title,
-      i == active
-          ? KnowledgeGraphLabelTone.active
-          : standing.contains(i)
-          ? KnowledgeGraphLabelTone.linked
-          : KnowledgeGraphLabelTone.quiet,
-      side,
-      theme,
-      textScaler,
-      textDirection,
-    );
-    final box = knowledgeGraphNameBox(at, edge, text.size, side);
-    // The background reaches the dot, so no piece of a line shows between.
-    final background = switch (side) {
-      KnowledgeGraphNameSide.below => Rect.fromLTRB(
-        box.left,
-        at.dy + radius,
-        box.right,
-        box.bottom,
-      ),
-      KnowledgeGraphNameSide.above => Rect.fromLTRB(
-        box.left,
-        box.top,
-        box.right,
-        at.dy - radius,
-      ),
-      KnowledgeGraphNameSide.right => Rect.fromLTRB(
-        at.dx + radius,
-        box.top,
-        box.right,
-        box.bottom,
-      ),
-      KnowledgeGraphNameSide.left => Rect.fromLTRB(
-        box.left,
-        box.top,
-        at.dx - radius,
-        box.bottom,
-      ),
-    };
-    canvas.drawRect(background, Paint()..color = theme.background);
-    text.paint(canvas, box.topLeft.translate(knowledgeGraphNamePadding, 0));
   }
 
   void _dot(
@@ -490,15 +455,9 @@ final class KnowledgeGraphPainter extends CustomPainter {
     }
   }
 
-  static const _arrowLength = 8.0;
-  static const _arrowWidth = 7.0;
-
-  /// From an arrow's tip to the dot or its ring.
-  static const _arrowGap = 3.0;
-
   static void _arrow(Path path, Offset tip, Offset unit) {
-    final back = tip - unit * _arrowLength;
-    final normal = Offset(-unit.dy, unit.dx) * (_arrowWidth / 2);
+    final back = tip - unit * knowledgeGraphArrowLength;
+    final normal = Offset(-unit.dy, unit.dx) * (knowledgeGraphArrowWidth / 2);
     path
       ..moveTo(tip.dx, tip.dy)
       ..lineTo(back.dx + normal.dx, back.dy + normal.dy)

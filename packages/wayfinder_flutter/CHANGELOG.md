@@ -6,7 +6,8 @@
   lines have arrowheads.
 - Names no longer fade. They wrap to two lines and take the side with the least
   line under them. A name covers no dot or other name, and hides when no side
-  is free. The side changes only with the layout and the zoom.
+  is free. The side changes only with the layout and the zoom. A name leaves
+  room for an arrowhead that can stand between it and its dot.
 - A dot is 8 to 16 px, by how many concepts link to it. A whole-bundle layout
   takes the shape of the view once. A later resize only fits it.
 - The card of a line has one sentence for each link, with its direction.

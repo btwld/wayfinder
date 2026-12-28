@@ -332,6 +332,12 @@ final class KnowledgeGraphCanvasState extends State<KnowledgeGraphCanvas>
         _textDirection,
       ),
       lines: [for (final link in scene.links) (link.source, link.target)],
+      arrows: [
+        for (final link in scene.links) ...[
+          (link.source, link.target),
+          if (link.backward) (link.target, link.source),
+        ],
+      ],
       // The view when all of the graph fits it, else the graph itself.
       frame: Rect.fromCenter(
         center: extent.center,
@@ -353,7 +359,13 @@ final class KnowledgeGraphCanvasState extends State<KnowledgeGraphCanvas>
     return side == null
         ? dot
         : dot.expandToInclude(
-            knowledgeGraphNameBox(at, edge, names.sizes[i], side),
+            knowledgeGraphNameBox(
+              at,
+              edge,
+              names.sizes[i],
+              side,
+              gap: names.gapAt(i, side),
+            ),
           );
   }
 

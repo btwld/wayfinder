@@ -8,6 +8,16 @@ enum KnowledgeGraphNameSide { below, above, right, left }
 /// The room between a dot, or its ring, and its name.
 const knowledgeGraphNameGap = 4.0;
 
+/// The same room where an arrowhead can stand in it: the arrowhead, with the
+/// room before its tip at both ends.
+const knowledgeGraphNameArrowGap =
+    knowledgeGraphArrowLength + 2 * knowledgeGraphArrowGap;
+
+/// The room between a dot, or its ring, and the tip of an arrowhead.
+const knowledgeGraphArrowGap = 3.0;
+const knowledgeGraphArrowLength = 8.0;
+const knowledgeGraphArrowWidth = 7.0;
+
 /// The background at either end of a name's text.
 const knowledgeGraphNamePadding = 3.0;
 
@@ -18,15 +28,21 @@ const knowledgeGraphNamePadding = 3.0;
 /// sides follow from the layout and the zoom alone, so names hold still while
 /// the highlight moves.
 final class KnowledgeGraphNames {
-  /// Places the names in [order]: an earlier one takes its side first.
+  /// Places the names in [order]: an earlier one takes its side first. Each
+  /// of [arrows] is a dot that links and the dot it links to.
   KnowledgeGraphNames({
     required this.dots,
     required this.radii,
     required this.sizes,
     required this.lines,
+    required Iterable<(int, int)> arrows,
     required this.frame,
     required Iterable<int> order,
-  }) : _sides = List.filled(dots.length, null) {
+  }) : _sides = List.filled(dots.length, null),
+       _arrowsFrom = [for (final _ in dots) []] {
+    for (final (from, to) in arrows) {
+      _arrowsFrom[to].add(from);
+    }
     final taken = <Rect>[];
     for (final i in order) {
       final side = _best(i, taken);
@@ -53,6 +69,9 @@ final class KnowledgeGraphNames {
 
   final List<KnowledgeGraphNameSide?> _sides;
 
+  /// The dots that link to each dot.
+  final List<List<int>> _arrowsFrom;
+
   /// The side of name [i], or null when it hides.
   KnowledgeGraphNameSide? sideOf(int i) => _sides[i];
 
@@ -62,8 +81,49 @@ final class KnowledgeGraphNames {
       _sides[i] ?? _best(i, const []) ?? KnowledgeGraphNameSide.below;
 
   /// The background of name [i] on [side].
-  Rect boxAt(int i, KnowledgeGraphNameSide side) =>
-      knowledgeGraphNameBox(dots[i], radii[i], sizes[i], side);
+  Rect boxAt(int i, KnowledgeGraphNameSide side) => knowledgeGraphNameBox(
+    dots[i],
+    radii[i],
+    sizes[i],
+    side,
+    gap: gapAt(i, side),
+  );
+
+  /// The room between dot [i] and its name on [side]. A name makes way for
+  /// every arrowhead that can stand there, whether or not its line is
+  /// highlighted now, so that it holds still.
+  double gapAt(int i, KnowledgeGraphNameSide side) {
+    final box = knowledgeGraphNameBox(
+      dots[i],
+      radii[i],
+      sizes[i],
+      side,
+      gap: knowledgeGraphNameGap,
+    );
+    final text = Rect.fromLTRB(
+      box.left + knowledgeGraphNamePadding,
+      box.top,
+      box.right - knowledgeGraphNamePadding,
+      box.bottom,
+    );
+    return _arrowsFrom[i].any((from) => _arrowMeets(text, i, from))
+        ? knowledgeGraphNameArrowGap
+        : knowledgeGraphNameGap;
+  }
+
+  /// Whether the arrowhead at dot [i] of a line from dot [from] meets [text].
+  bool _arrowMeets(Rect text, int i, int from) {
+    final delta = dots[from] - dots[i];
+    if (delta == Offset.zero) return false;
+    final unit = delta / delta.distance;
+    final tip = dots[i] + unit * (radii[i] + knowledgeGraphArrowGap);
+    return _lengthInside(
+          text.inflate(knowledgeGraphArrowWidth / 2),
+          tip,
+          tip + unit * knowledgeGraphArrowLength,
+        ) >
+        0;
+  }
 
   KnowledgeGraphNameSide? _best(int i, List<Rect> taken) {
     KnowledgeGraphNameSide? best;
@@ -132,11 +192,12 @@ Rect knowledgeGraphNameBox(
   Offset dot,
   double radius,
   Size size,
-  KnowledgeGraphNameSide side,
-) {
+  KnowledgeGraphNameSide side, {
+  required double gap,
+}) {
   final width = size.width + 2 * knowledgeGraphNamePadding;
   final height = size.height;
-  final away = radius + knowledgeGraphNameGap;
+  final away = radius + gap;
   return switch (side) {
     KnowledgeGraphNameSide.below => Rect.fromLTWH(
       dot.dx - width / 2,
