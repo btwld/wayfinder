@@ -345,8 +345,8 @@ final class ProfileResolutionResult {
   final String lockPath;
 
   /// The lock, every skill and every knowledge copy were already current,
-  /// and every package came from the cache without fetching. After a plan that left skills alone,
-  /// it says nothing of the skills.
+  /// and every package came from the cache without fetching. After a plan
+  /// that left skills alone, it says nothing of the skills.
   final bool reused;
   final bool upgraded;
 
