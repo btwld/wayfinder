@@ -134,6 +134,13 @@ abstract final class KnowledgeCopies {
             'does not keep knowledge source $id there.',
       );
     }
+    if (await _ignoreIsDirectory(root)) {
+      return WayfinderException(
+        'knowledge-copy-unowned',
+        '$directory/.gitignore is a directory, so wayfinder cannot keep '
+            'the copy of knowledge source $id out of Git.',
+      );
+    }
     final target = Directory(p.join(root, id.value));
     if (await FileSystemEntity.type(target.path, followLinks: false) ==
             FileSystemEntityType.notFound ||
@@ -272,13 +279,22 @@ abstract final class KnowledgeCopies {
   }
 
   /// Writes [ignore] in [directory] when that exists and holds other text.
+  /// Leaves a directory of that name, which [refusal] reports.
   static Future<void> ensureIgnored(String projectRoot) async {
     final root = await _root(projectRoot);
     if (root == null || !await Directory(root).exists()) return;
     final file = File(p.join(root, '.gitignore'));
+    if (await _ignoreIsDirectory(root)) return;
     if (await isRegularFile(file.path) && await _reads(file, ignore)) return;
     await replaceFile(file, utf8.encode(ignore));
   }
+
+  static Future<bool> _ignoreIsDirectory(String root) async =>
+      await FileSystemEntity.type(
+        p.join(root, '.gitignore'),
+        followLinks: false,
+      ) ==
+      FileSystemEntityType.directory;
 
   static Future<bool> _reads(File file, String text) async {
     final (:bytes, more: _) = await readFilePrefix(file, text.length);

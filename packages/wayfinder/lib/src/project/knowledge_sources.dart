@@ -813,7 +813,8 @@ final class _ProjectFiles {
   ) => SourceSession(projectRoot: root, cancel: cancel, allowFetch: allowFetch);
 
   /// These files after [change] to `wayfinder.json`, which keeps every
-  /// other byte of it. A file left with neither Profiles nor sources goes.
+  /// other byte of it. A file left with neither Profiles nor sources goes,
+  /// and the lock with it.
   _ProjectFiles edit(void Function(WayfinderConfigEditor editor) change) {
     final WayfinderConfigEditor editor;
     try {
@@ -830,18 +831,18 @@ final class _ProjectFiles {
     return _ProjectFiles._(
       root,
       empty ? null : editor.encode(minimal: true),
-      _lockBytes,
+      empty ? null : _lockBytes,
     );
   }
 
   /// The lock's bytes with the commits of [resolved] and every Profile
   /// package it already pins. It gets this configuration's hash when it
   /// pins what the configured Profiles need; otherwise they still wait for
-  /// a resolution, and the lock keeps saying so. A lock that would pin
-  /// nothing stays as it is, and goes with `wayfinder.json`.
+  /// a resolution, and the lock keeps saying so. A lock whose last pin was a
+  /// source goes with it. Without `wayfinder.json` the lock stays as it is.
   List<int>? lockWith(List<KnowledgeResolution> resolved) {
     final text = _text;
-    if (text == null) return null;
+    if (text == null) return _lockBytes;
     ProfileLock locked(String sha) => ProfileLock(
       configurationSha256: sha,
       packages: config.profiles.isEmpty ? const {} : lock?.packages ?? const {},
@@ -853,9 +854,10 @@ final class _ProjectFiles {
     final next = lock == null || pinsProfilesOf(text, current)
         ? current
         : locked(lock!.configurationSha256);
-    return next.packages.isEmpty && next.knowledgeSources.isEmpty
-        ? _lockBytes
-        : utf8.encode(profileLockText(next));
+    if (next.packages.isNotEmpty || next.knowledgeSources.isNotEmpty) {
+      return utf8.encode(profileLockText(next));
+    }
+    return lock?.knowledgeSources.isNotEmpty ?? false ? null : _lockBytes;
   }
 
   /// Replaces these files with [next]'s `wayfinder.json` and [lock], where
