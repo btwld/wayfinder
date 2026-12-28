@@ -25,5 +25,5 @@ dev_dependencies:
   drift_dev: ^2.34.3
   path: ^1.9.1
   test: ^1.26.3
-  wayfinder: ^0.5.0
+  wayfinder: ^0.5.1
   wayfinder_storage_testing: any

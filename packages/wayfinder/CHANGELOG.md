@@ -1,4 +1,4 @@
-# Unreleased
+# 0.5.1 (unreleased)
 
 - `wayfinder.json` can name knowledge bundles in other repositories under
   `knowledge_sources`, and `wayfinder.lock` pins each repository's commit.
