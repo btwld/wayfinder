@@ -86,7 +86,7 @@ List<KnowledgeTitleMatch> knowledgeTitleMatches(
       KnowledgeTitleMatch(
         concept: concept,
         score: score,
-        titleRanges: _merge(ranges),
+        titleRanges: mergeKnowledgeRanges(ranges),
       ),
     );
   }
@@ -148,7 +148,8 @@ List<KnowledgeTitleMatch> knowledgeTitleMatches(
   return score <= 0 ? null : (score: score, ranges: ranges);
 }
 
-List<KnowledgeTextRange> _merge(List<KnowledgeTextRange> ranges) {
+/// [ranges] sorted, with those that overlap or touch joined.
+List<KnowledgeTextRange> mergeKnowledgeRanges(List<KnowledgeTextRange> ranges) {
   if (ranges.length < 2) return ranges;
   final sorted = [...ranges]..sort((a, b) => a.start.compareTo(b.start));
   final merged = <KnowledgeTextRange>[sorted.first];
@@ -183,7 +184,7 @@ List<KnowledgeTextRange> knowledgeQueryRanges(String text, String query) {
       from = at + word.length;
     }
   }
-  return _merge(ranges);
+  return mergeKnowledgeRanges(ranges);
 }
 
 /// A passage cut to about [length] characters around its first match of

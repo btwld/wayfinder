@@ -215,6 +215,12 @@ First line.
 
     test('marks the right letters after one that is longer in lowercase', () {
       expect(_lines('İİİ gate', 'gate'), ['İİİ [gate]']);
+      expect(_lines('In İstanbul.', 'İSTANBUL'), ['In [İstanbul].']);
+    });
+
+    test('marks all of two words that overlap', () {
+      expect(_lines('A foobar.', 'foo oobar'), ['A [foobar].']);
+      expect(_lines('A payment.', 'pay payment'), ['A [payment].']);
     });
   });
 

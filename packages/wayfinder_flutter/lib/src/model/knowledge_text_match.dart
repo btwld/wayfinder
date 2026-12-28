@@ -70,7 +70,7 @@ List<KnowledgeTextMatch> knowledgeTextMatches(
   String query,
 ) {
   final words = {
-    for (final word in query.trim().toLowerCase().split(RegExp(r'\s+')))
+    for (final word in query.trim().split(RegExp(r'\s+')))
       if (word.isNotEmpty) word,
   };
   if (words.isEmpty) return const [];
@@ -107,19 +107,14 @@ List<KnowledgeTextMatch> knowledgeTextMatches(
 
 typedef _Section = ({KnowledgeHeading? heading, List<String> lines});
 
-/// One query, compiled. Regular expressions rather than lowercase copies:
-/// some letters change length in lowercase, which would move the ranges.
+/// One query, compiled. Regular expressions ignore case without lowercase
+/// copies: some letters change length in lowercase, which would move the
+/// ranges.
 final class _Search {
   _Search(Set<String> words, String query)
     : _words = [for (final word in words) _pattern(RegExp.escape(word))],
       _phrase = _pattern(
         RegExp.escape(query.trim().replaceAll(RegExp(r'\s+'), ' ')),
-      ),
-      // The longest first, so that "pay payment" marks all of "payment".
-      _marks = _pattern(
-        ([...words]..sort((a, b) => b.length.compareTo(a.length)))
-            .map(RegExp.escape)
-            .join('|'),
       );
 
   static RegExp _pattern(String source) =>
@@ -127,7 +122,6 @@ final class _Search {
 
   final List<RegExp> _words;
   final RegExp _phrase;
-  final RegExp _marks;
 
   /// About half of what the narrowest result row shows, so the words are in
   /// view, and more than the widest one shows.
@@ -158,8 +152,9 @@ final class _Search {
       if (score <= bestScore) continue;
       bestScore = score;
       best = line;
-      final first = whole ?? _marks.firstMatch(line)!;
-      keep = (start: first.start, end: first.end);
+      keep = whole == null
+          ? _ranges(line).first
+          : (start: whole.start, end: whole.end);
     }
     if (missing.isNotEmpty) return null;
     final line = cutKnowledgeText(
@@ -179,10 +174,11 @@ final class _Search {
     );
   }
 
-  List<KnowledgeTextRange> _ranges(String text) => [
-    for (final match in _marks.allMatches(text))
-      (start: match.start, end: match.end),
-  ];
+  List<KnowledgeTextRange> _ranges(String text) => mergeKnowledgeRanges([
+    for (final word in _words)
+      for (final match in word.allMatches(text))
+        (start: match.start, end: match.end),
+  ]);
 }
 
 const _headings = {'h1', 'h2', 'h3', 'h4', 'h5', 'h6'};
