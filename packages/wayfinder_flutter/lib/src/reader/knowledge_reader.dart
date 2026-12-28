@@ -204,6 +204,7 @@ final class _KnowledgeReaderState extends State<KnowledgeReader> {
           scene: scene,
           palette: KnowledgeTypePalette.of(bundle!.concepts),
           activeId: c.selectedGraphNodeId,
+          openId: c.concept?.id,
           attentionOf: (_) => null,
           onSelect: c.selectGraphNode,
           onOpen: (id) {

@@ -21,11 +21,21 @@ enum KnowledgeFailureCode {
 }
 
 final class KnowledgeFailure implements Exception {
-  KnowledgeFailure(this.code, this.operation, this.message, {this.path});
+  KnowledgeFailure(
+    this.code,
+    this.operation,
+    this.message, {
+    this.path,
+    this.paths = const [],
+  });
   final KnowledgeFailureCode code;
   final String operation;
   final String message;
   final String? path;
+
+  /// The documents that made a graph refuse, relative to the project root;
+  /// empty for every other failure.
+  final List<String> paths;
   @override
   String toString() => '$operation: $message';
 }

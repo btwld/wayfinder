@@ -6,6 +6,26 @@
   ranges to mark. It needs no index or model. This adds `markdown` as a direct
   dependency.
 
+- Make the graph readable at rest. The selected concept stands out with its
+  lines and the concepts at their other end. Pointing at another one moves the
+  highlight. Other lines are now 70% of the muted colour, and only highlighted
+  lines have arrowheads.
+- Names no longer fade. They wrap to two lines and take the side with the least
+  line under them. A name covers no dot or other name, and hides when no side
+  is free. The side changes only with the layout and the zoom. A name leaves
+  room for an arrowhead that can stand between it and its dot.
+- A dot is 8 to 16 px, by how many concepts link to it. A whole-bundle layout
+  takes the shape of the view once. A later resize only fits it.
+- The card of a line has one sentence for each link, with its direction.
+- `KnowledgeGraphCanvas` gains `openId` for the ring of the open document,
+  `brokenLinksOf`, `showLegend`, `controlsBuilder` and `fitPadding`. Its state
+  gains `zoom`, `zoomIn` and `zoomOut`. The theme gains `focusRing` and
+  `bodyStyle`. Keyboard focus is now a ring around the selected concept.
+- Breaking (unpublished API): `KnowledgeGraphSceneLink.edges` replaces the
+  `labels` and `origins` lists, and `backward` and `typed` follow from it. The
+  default words of `KnowledgeGraphLabels.linkOrigin` are now lower case, to end
+  a sentence. A selected concept has a ring only when it is also `openId`.
+
 - The reader now imports Material widgets from `material_ui` for Flutter 3.50.
   Christiano Higuto proposed this change in
   [#200](https://github.com/btwld/wayfinder/pull/200). It landed in

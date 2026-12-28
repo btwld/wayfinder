@@ -84,7 +84,8 @@ resolutions and relationship labels. Concept targets use their canonical IDs;
 nonconcept targets retain their written value. Node/edge display paths prefix
 the project-relative bundle path exactly once. Malformed Markdown refuses the
 graph while leaving captured raw files readable. Uncaptured Markdown also refuses
-its bundle graph rather than returning a partial success.
+its bundle graph rather than returning a partial success. The refusal's `paths`
+lists every document that caused it, relative to the project root.
 
 `layOutKnowledgeGraph`, `knowledgeGraphScene`, canvas, painter, palette, theme,
 labels and helpers keep their canonical paths/behavior. Layout owns focus,
@@ -99,7 +100,8 @@ controls and cached scenes.
 
 ### Keyboard navigation
 
-Click or Tab to focus the canvas. Tab and Shift+Tab move focus out normally.
+Click or Tab to focus the canvas. A ring in the theme's `focusRing` colour marks
+the selected concept, or the whole canvas when none is selected. Tab and Shift+Tab move focus out normally.
 The host must update `activeId` when `onSelect` fires. The canvas pans to reveal
 an accepted keyboard selection without changing zoom.
 

@@ -251,6 +251,9 @@ KnowledgeCapturedBundle projectCapturedBundle({
             KnowledgeFailureCode.graphRefused,
             'graph',
             'Graph refused: uncaptured or malformed Markdown in ${failures.join(', ')}.',
+            paths: List.unmodifiable([
+              for (final file in failures) '$path/$file',
+            ]),
           ),
   );
 }

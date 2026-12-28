@@ -139,16 +139,42 @@ final class KnowledgeGraphSceneNode {
   bool get isConcept => kind == KnowledgeGraphNodeKind.concept;
 }
 
+/// One of the links that a [KnowledgeGraphSceneLink] stands for.
+@immutable
+final class KnowledgeGraphSceneEdge {
+  const KnowledgeGraphSceneEdge({
+    required this.origin,
+    this.relationship,
+    this.backward = false,
+  });
+
+  /// Where the link is written.
+  final KnowledgeLinkOrigin origin;
+
+  /// The name of the relationship, when the link has one.
+  final String? relationship;
+
+  /// Whether it runs from the line's target to its source.
+  final bool backward;
+
+  @override
+  bool operator ==(Object other) =>
+      other is KnowledgeGraphSceneEdge &&
+      other.origin == origin &&
+      other.relationship == relationship &&
+      other.backward == backward;
+
+  @override
+  int get hashCode => Object.hash(origin, relationship, backward);
+}
+
 /// The links between two nodes, drawn as one line.
 @immutable
 final class KnowledgeGraphSceneLink {
   const KnowledgeGraphSceneLink({
     required this.source,
     required this.target,
-    required this.backward,
-    required this.typed,
-    required this.labels,
-    this.origins = const [],
+    required this.edges,
   });
 
   /// Indexes into [KnowledgeGraphScene.nodes]: a link always runs from
@@ -156,19 +182,16 @@ final class KnowledgeGraphSceneLink {
   final int source;
   final int target;
 
+  /// The different links the line stands for, in the order they were read.
+  final List<KnowledgeGraphSceneEdge> edges;
+
   /// Whether a link also runs back, from [target] to [source].
-  final bool backward;
+  bool get backward => edges.any((edge) => edge.backward);
 
   /// Whether any of the links is a typed relationship or another
   /// structured link; body links alone are not typed.
-  final bool typed;
-
-  /// Relationship names the line stands for, in the order they were read.
-  final List<String> labels;
-
-  /// Origins of the edges that name no relationship, in the order they
-  /// were read. A hover card asks the canvas labels for their words.
-  final List<KnowledgeLinkOrigin> origins;
+  bool get typed =>
+      edges.any((edge) => edge.origin != KnowledgeLinkOrigin.body);
 }
 
 /// A laid-out part of a bundle's graph.
@@ -181,6 +204,7 @@ final class KnowledgeGraphScene {
     required this.positions,
     required this.focus,
   }) : degrees = _degrees(nodes.length, links),
+       incoming = _incoming(nodes.length, links),
        indexById = {for (final (i, node) in nodes.indexed) node.id: i};
 
   final KnowledgeGraphQuery query;
@@ -197,6 +221,12 @@ final class KnowledgeGraphScene {
 
   /// Lines touching each node.
   final List<int> degrees;
+
+  /// How many other nodes link to each node.
+  final List<int> incoming;
+
+  /// The most of [incoming].
+  late final int mostIncoming = incoming.fold(0, math.max);
   final Map<String, int> indexById;
 
   double x(int node) => positions[node * 2];
@@ -218,6 +248,15 @@ final class KnowledgeGraphScene {
       degrees[link.target]++;
     }
     return degrees;
+  }
+
+  static List<int> _incoming(int count, List<KnowledgeGraphSceneLink> links) {
+    final incoming = List<int>.filled(count, 0);
+    for (final link in links) {
+      incoming[link.target]++;
+      if (link.backward) incoming[link.source]++;
+    }
+    return incoming;
   }
 }
 
@@ -320,7 +359,7 @@ KnowledgeGraphScene knowledgeGraphScene(
   }
 
   // One line per pair of nodes, carrying every link between them.
-  final pairs = <(String, String), _Pair>{};
+  final pairs = <(String, String), Set<KnowledgeGraphSceneEdge>>{};
   for (final edge in graph.edges) {
     if (!nodes.containsKey(edge.source) ||
         (edge.resolution == KnowledgeLinkResolution.resolvedConcept &&
@@ -361,19 +400,15 @@ KnowledgeGraphScene knowledgeGraphScene(
     }
     final forward = edge.source.compareTo(target) <= 0;
     final key = forward ? (edge.source, target) : (target, edge.source);
-    final pair = pairs.putIfAbsent(key, _Pair.new);
-    if (forward) {
-      pair.forward = true;
-    } else {
-      pair.backward = true;
-    }
-    final typed = edge.origin != KnowledgeLinkOrigin.body;
-    pair.typed |= typed;
-    if (edge.relationship case final relationship?) {
-      pair.labels.add(relationship);
-    } else {
-      pair.origins.add(edge.origin);
-    }
+    pairs
+        .putIfAbsent(key, () => {})
+        .add(
+          KnowledgeGraphSceneEdge(
+            origin: edge.origin,
+            relationship: edge.relationship,
+            backward: !forward,
+          ),
+        );
   }
 
   final ordered = nodes.values.toList()..sort((a, b) => a.id.compareTo(b.id));
@@ -381,23 +416,24 @@ KnowledgeGraphScene knowledgeGraphScene(
   final links =
       <KnowledgeGraphSceneLink>[
         for (final MapEntry(key: (a, b), value: pair) in pairs.entries)
-          if (pair.forward)
+          if (pair.any((edge) => !edge.backward))
             KnowledgeGraphSceneLink(
               source: index[a]!,
               target: index[b]!,
-              backward: pair.backward,
-              typed: pair.typed,
-              labels: pair.labels.toList(),
-              origins: pair.origins.toList(),
+              edges: List.unmodifiable(pair),
             )
           else
+            // Every link runs back: the line runs the other way.
             KnowledgeGraphSceneLink(
               source: index[b]!,
               target: index[a]!,
-              backward: false,
-              typed: pair.typed,
-              labels: pair.labels.toList(),
-              origins: pair.origins.toList(),
+              edges: List.unmodifiable([
+                for (final edge in pair)
+                  KnowledgeGraphSceneEdge(
+                    origin: edge.origin,
+                    relationship: edge.relationship,
+                  ),
+              ]),
             ),
       ]..sort((a, b) {
         final bySource = a.source.compareTo(b.source);
@@ -412,12 +448,6 @@ KnowledgeGraphScene knowledgeGraphScene(
     positions: positions,
     focus: focusIndex,
   );
-}
-
-final class _Pair {
-  bool forward = false, backward = false, typed = false;
-  final labels = <String>{};
-  final origins = <KnowledgeLinkOrigin>{};
 }
 
 KnowledgeGraphNodeKind? _targetKind(KnowledgeLinkResolution resolution) =>
