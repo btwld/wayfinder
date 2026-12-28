@@ -91,6 +91,9 @@ class KnowledgeGraphLabels {
   /// Announced for the concept a local graph centres on.
   String get focus => 'focus';
 
+  /// Announced for the open document, which has a ring, unless it is [focus].
+  String get isOpen => 'open';
+
   /// Announced for a node with findings of [severity].
   String hasFindings(KnowledgeSeverity severity) => 'has ${severity.plural}';
 

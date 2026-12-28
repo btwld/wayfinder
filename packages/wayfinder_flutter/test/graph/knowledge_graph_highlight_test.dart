@@ -405,6 +405,7 @@ void main() {
     );
     expect(find.semantics.byLabel('D, Guide, 2 broken links'), findsOne);
     expect(find.semantics.byLabel('C, Guide'), findsOne);
+    expect(find.semantics.byLabel('A, Guide, open'), findsOne);
     final corner = knowledgeGraphNodeRadius(_square(), 3, 1) / 1.4142 + 1.5;
     expect(
       await _colorAt(tester, at(tester, 'D') + Offset(corner, -corner)),

@@ -520,7 +520,10 @@ final class KnowledgeGraphPainter extends CustomPainter {
               label: [
                 scene.nodes[i].title,
                 if (scene.nodes[i].type.isNotEmpty) scene.nodes[i].type,
-                if (i == scene.focus) words.focus,
+                if (i == scene.focus)
+                  words.focus
+                else if (i == openIndex)
+                  words.isOpen,
                 if (attention[i] case final severity?)
                   words.hasFindings(severity),
                 if (brokenLinks[i] > 0) words.brokenLinks(brokenLinks[i]),
