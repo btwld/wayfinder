@@ -1,6 +1,7 @@
 import 'dart:convert';
 import 'dart:io';
 
+import 'package:collection/collection.dart';
 import 'package:crypto/crypto.dart';
 import 'package:path/path.dart' as p;
 
@@ -296,11 +297,10 @@ final class _LocalSource {
             ))
               ...source.bundles,
           };
-    paths
-      ..addAll(copies)
-      ..sort();
     final bundles = <({String id, String path})>[];
-    for (final path in paths) {
+    // The project's own bundles come first, so that a large copy never takes
+    // the capture budget they need.
+    for (final path in {...paths..sort(), ...copies.sorted()}) {
       _relativePath(path);
       final bundleId =
           bundleIds[path] ??

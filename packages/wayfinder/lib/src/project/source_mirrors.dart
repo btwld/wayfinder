@@ -500,7 +500,9 @@ final class SourceMirrors {
         throw const BorrowedObjectUnavailable();
       }
       check(listing, 'read the files of $commit');
-      final entry = listing.text.split('\x00').where((entry) {
+      // Other entries may have names that are not UTF-8; they never match.
+      final names = utf8.decode(listing.stdout, allowMalformed: true);
+      final entry = names.split('\x00').where((entry) {
         final tab = entry.indexOf('\t');
         return tab >= 0 && entry.substring(tab + 1) == segments[index];
       }).firstOrNull;
@@ -550,8 +552,16 @@ final class SourceMirrors {
       }
       throw WayfinderProfileResolutionException('$origin is not a directory.');
     }
+    final String entries;
+    try {
+      entries = listing.text;
+    } on FormatException {
+      throw WayfinderProfileResolutionException(
+        '$origin holds a file whose name is not UTF-8.',
+      );
+    }
     final files = <GitTreeFile>[];
-    for (final entry in listing.text.split('\x00')) {
+    for (final entry in entries.split('\x00')) {
       if (entry.isEmpty) continue;
       final tab = entry.indexOf('\t');
       final [mode, _, object, size] = entry

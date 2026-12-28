@@ -3,6 +3,7 @@ import 'dart:io';
 
 import 'package:path/path.dart' as p;
 import 'package:test/test.dart';
+import 'package:wayfinder/knowledge.dart' show KnowledgeFailureCode;
 import 'package:wayfinder/project.dart';
 import 'package:wayfinder/wayfinder.dart';
 
@@ -208,6 +209,68 @@ void main() {
       expect(second.problem, isNull);
       expect(await copied('bundles/team/decide.md').exists(), isTrue);
       expect((await readLock()).knowledgeSources.keys, [_handbook]);
+    });
+
+    test('a file name that is not UTF-8 stops only the source that holds '
+        'it', () async {
+      final blob = await fixtureGit(repository.path, [
+        'rev-parse',
+        'HEAD:README.md',
+      ]);
+      final odd = await _tree(
+        repository,
+        '100644 blob $blob\tcaf\xe9.md',
+        encoding: latin1,
+      );
+      final team = await fixtureGit(repository.path, [
+        'rev-parse',
+        'HEAD:bundles/team',
+      ]);
+      for (final (branch, entries) in [
+        ('inside', '040000 tree $odd\tteam'),
+        ('outside', '040000 tree $odd\tsales\n040000 tree $team\tteam'),
+      ]) {
+        final bundles = await _tree(repository, entries);
+        final root = await _tree(
+          repository,
+          '040000 tree $bundles\tbundles\n100644 blob $blob\tcaf\xe9.md\n'
+          '040000 tree $team\tknowledge',
+          encoding: latin1,
+        );
+        final commit = await fixtureGit(repository.path, [
+          'commit-tree',
+          root,
+          '-m',
+          branch,
+        ]);
+        await fixtureGit(repository.path, ['branch', branch, commit]);
+      }
+      await configure(
+        (editor) => editor
+          ..setKnowledgeSource(_handbook, source(repository, ref: 'inside'))
+          ..setKnowledgeSource(_other, source(repository, ref: 'outside')),
+      );
+      final [inside, outside] = await sources.get(project.path);
+      expect(
+        inside.problem,
+        failure('knowledge-source-unresolved', contains('not UTF-8')),
+      );
+      expect(outside.problem, isNull);
+      expect(
+        await copied('bundles/team/decide.md', id: _other).exists(),
+        isTrue,
+      );
+      expect((await readLock()).knowledgeSources.keys, [_other]);
+      final found = await sources.inspect(
+        project.path,
+        repository.path,
+        ref: 'outside',
+      );
+      expect(found.bundles, ['knowledge']);
+      await expectLater(
+        sources.put(project.path, _handbook, source(repository, ref: 'inside')),
+        throwsA(failure('knowledge-source-unresolved', contains('not UTF-8'))),
+      );
     });
 
     test('keeps the bytes and the executable bit of thousands of '
@@ -803,14 +866,50 @@ void main() {
       addTearDown(reader.close);
       final first = await reader.refresh();
       expect(first.bundles.map((bundle) => bundle.summary.path), [
-        '$_copies/handbook/bundles/team',
         'knowledge',
+        '$_copies/handbook/bundles/team',
       ]);
       await first.release();
       await Directory(p.join(project.path, _copies)).delete(recursive: true);
       final second = await reader.refresh();
       expect(second.bundles.single.summary.path, 'knowledge');
       await second.release();
+    });
+
+    test("a large copy leaves the capture budget to the project's own "
+        'bundles', () async {
+      await write(project, 'knowledge/own.md', _document('Own'));
+      await write(repository, 'bundles/team/zoning.md', 'x' * 4000);
+      await commit(repository);
+      await sources.put(project.path, _handbook, source(repository));
+      // One byte less than all the files that a capture reads.
+      var budget = -1;
+      for (final path in [
+        'wayfinder.json',
+        'wayfinder.lock',
+        'knowledge/own.md',
+        for (final name in ['decide.md', 'index.md', 'zoning.md'])
+          '$_copies/handbook/bundles/team/$name',
+      ]) {
+        budget += await File(p.join(project.path, path)).length();
+      }
+      final reader = await LocalKnowledgeProject.open(
+        root: project,
+        id: 'app',
+        maxCaptureBytes: budget,
+      );
+      addTearDown(reader.close);
+      final snapshot = await reader.refresh();
+      expect(
+        [
+          for (final bundle in snapshot.bundles)
+            for (final file in bundle.files)
+              if (file.captureFailure?.code == KnowledgeFailureCode.tooLarge)
+                file.handle.path,
+        ],
+        ['zoning.md'],
+      );
+      await snapshot.release();
     });
 
     test('says why a project with only an unread source has no '
@@ -941,11 +1040,15 @@ void main() {
 String _document(String title) => '---\ntype: Decision\n---\n\n# $title\n';
 
 /// Writes the Git tree that `git mktree` makes of [entries].
-Future<String> _tree(Directory repository, String entries) async {
+Future<String> _tree(
+  Directory repository,
+  String entries, {
+  Encoding encoding = utf8,
+}) async {
   final process = await Process.start('git', [
     'mktree',
   ], workingDirectory: repository.path);
-  process.stdin.writeln(entries);
+  process.stdin.add(encoding.encode('$entries\n'));
   await process.stdin.close();
   final text = await process.stdout.transform(utf8.decoder).join();
   if (await process.exitCode != 0) {
