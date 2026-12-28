@@ -269,7 +269,9 @@ final class _LocalSource {
           path: 'wayfinder.json',
         );
       }
-    } else if (await _type('knowledge') == FileSystemEntityType.directory) {
+    }
+    if (paths.isEmpty &&
+        await _type('knowledge') == FileSystemEntityType.directory) {
       paths = ['knowledge'];
     }
     if (await _type('wayfinder.lock') != FileSystemEntityType.notFound) {

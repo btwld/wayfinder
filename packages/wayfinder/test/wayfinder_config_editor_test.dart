@@ -191,7 +191,46 @@ void main() {
       expect(entry.keys, ['source', 'applies_to', 'types']);
 
       editor.removeProfile(_acme);
-      expect(editor.toJson()['profiles'], isEmpty);
+      expect(editor.toJson(), {'version': 1});
+    });
+
+    test('adds, changes and removes knowledge sources', () {
+      final editor = WayfinderConfigEditor.empty()
+        ..setKnowledgeSource(_handbook, _handbookSource);
+      expect(
+        editor.encode(),
+        '{\n'
+        '  "version": 1,\n'
+        '  "knowledge_sources": {\n'
+        '    "handbook": {\n'
+        '      "git": "https://example.test/handbook.git",\n'
+        '      "ref": "main",\n'
+        '      "bundles": ["bundles/team", "bundles/product"]\n'
+        '    }\n'
+        '  }\n'
+        '}\n',
+      );
+      expect(editor.config.profiles, isEmpty);
+
+      editor.setKnowledgeSource(
+        _handbook,
+        const WayfinderKnowledgeSource(
+          git: 'https://example.test/handbook.git',
+          ref: 'v2',
+          bundles: ['bundles/team'],
+        ),
+      );
+      final source = editor.config.knowledgeSources[_handbook]!;
+      expect(source.ref, 'v2');
+      expect(source.bundles, ['bundles/team']);
+
+      editor.removeKnowledgeSource(_handbook);
+      expect(editor.toJson(), {'version': 1});
+      // Removing what is not there adds no member.
+      editor
+        ..removeKnowledgeSource(_handbook)
+        ..removeProfile(_acme);
+      expect(editor.toJson(), {'version': 1});
     });
 
     test('refuses a document an edit could not keep whole', () {
@@ -220,6 +259,14 @@ void main() {
 }
 
 final _bitwild = ProfileId.parse('bitwild-profile');
+
+final _handbook = KnowledgeSourceId.parse('handbook');
+
+const _handbookSource = WayfinderKnowledgeSource(
+  git: 'https://example.test/handbook.git',
+  ref: 'main',
+  bundles: ['bundles/team', 'bundles/product'],
+);
 
 const _assistant = WayfinderActorMetadata(
   name: 'Claude Code over MCP',
@@ -260,6 +307,33 @@ void _minimalEncodingTests(File bitwildExample) {
       );
       // The full encoder lays the whole document out again.
       expect(editor.encode(), isNot(minimal(editor)));
+    });
+
+    test('adding a knowledge source beside Profiles changes only those '
+        'bytes, and removing it gives them back', () {
+      final added = minimal(
+        WayfinderConfigEditor.parse(text)
+          ..setKnowledgeSource(_handbook, _handbookSource),
+      );
+      expect(text, endsWith('  }\n}\n'));
+      expect(
+        added,
+        '${text.substring(0, text.length - 3)},\n'
+        '  "knowledge_sources": {\n'
+        '    "handbook": {\n'
+        '      "git": "https://example.test/handbook.git",\n'
+        '      "ref": "main",\n'
+        '      "bundles": ["bundles/team", "bundles/product"]\n'
+        '    }\n'
+        '  }\n'
+        '}\n',
+      );
+      expect(
+        minimal(
+          WayfinderConfigEditor.parse(added)..removeKnowledgeSource(_handbook),
+        ),
+        text,
+      );
     });
 
     test("keeps the document's indentation, key order, line endings and "

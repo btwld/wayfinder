@@ -70,6 +70,21 @@ void main() {
     },
   );
 
+  test('a config that names only knowledge sources keeps the knowledge '
+      'directory', () async {
+    await write('knowledge/index.md', '# Knowledge\n');
+    await write(
+      'wayfinder.json',
+      '{"version":1,"knowledge_sources":{"handbook":'
+          '{"git":"https://invalid.example/never","ref":"main",'
+          '"bundles":["bundles/team"]}}}',
+    );
+    final opened = await LocalKnowledgeProject.open(root: root, id: 'sources');
+    addTearDown(opened.close);
+    final snapshot = await opened.refresh();
+    expect(snapshot.bundles.single.summary.path, 'knowledge');
+  });
+
   test('open refuses files and symbolic roots before refresh', () async {
     await write('file.txt', 'not a directory');
     await Link('${root.path}/linked').create(root.path);

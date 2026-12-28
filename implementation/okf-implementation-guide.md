@@ -439,9 +439,9 @@ changelog (§5.10).
 
 [`wayfinder.schema.json`](../docs/schemas/wayfinder.schema.json) describes the
 project configuration, and §5 describes the package it points at. A
-version-1 project file has **one** form: direct Profile sources and the
-bundle paths they apply to. It has no `bundles`, `implements`, or
-`default_bundle` key.
+version-1 project file names direct Profile sources with the bundle paths
+they apply to, knowledge sources in other repositories, or both. It has no
+root `bundles`, `implements`, or `default_bundle` key.
 
 ```json
 {
@@ -485,6 +485,15 @@ A relative local `source.git` is resolved from the directory containing
 `wayfinder.json`, not the process working directory. Cache identity uses that
 resolved location; the lock preserves the declared source spelling. A
 drive-relative path is invalid.
+
+A `knowledge_sources` entry names another repository's `git`, a `ref` and
+the `bundles` the project reads from it. The paths MUST be relative, unique
+and not nested within one source. No Profile of this project applies to
+those bundles, because their own repository validates them. The lock's
+optional `knowledge_sources` map holds each entry's `source`,
+`requested_ref` and `resolved_commit`. A lock MUST NOT have the member
+without a source, so a project without sources keeps its lock's bytes. See
+[knowledge from other repositories](../docs/wayfinder-configuration.md#knowledge-from-other-repositories).
 
 `get` resolves every entry's chain and writes `wayfinder.lock` atomically.
 The lock is flat. Its `packages` map holds each Profile id's `source`,
@@ -942,6 +951,15 @@ Entries below are newest-first decision history. Earlier format numbers and
 "next wayfinder release" wording describe the decision at that time, not
 additional formats this engine reads. The current contract in §5.4 reads
 format 3 only; historical entries are not compatibility promises for format 2.
+
+**Knowledge sources in the project binding, 2026-12-28.**
+§4.7 lets a project name knowledge bundles in other repositories and pins
+each repository to a commit in the lock. The driver is a desktop host whose
+projects read the knowledge that another repository of the team holds.
+`profiles` becomes optional: a file needs it or `knowledge_sources`. Files
+and locks without sources read and write as before. An older engine refuses
+a file with the new member rather than work without that knowledge. The
+Profile format and OKF are unchanged, and no package migrates.
 
 **Stable dependencies for Wayfinder 0.5, 2026-12-14.**
 The CLI can use stable `okf` 0.6 with Ack 1. Hosts that use Ack 2 can

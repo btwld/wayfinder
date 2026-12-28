@@ -241,8 +241,8 @@ Future<void> main() async {
 ```
 
 - `WayfinderProject.discover(root)` lists the bundles `root`'s own
-  `wayfinder.json` applies to or, without one, its conventional `knowledge/`
-  directory, and reads nothing above `root`. With `searchAncestors: true` it
+  `wayfinder.json` applies to or, without one or when it names no Profile,
+  its conventional `knowledge/` directory, and reads nothing above `root`. With `searchAncestors: true` it
   finds the nearest `wayfinder.json` at or above a directory instead, or the
   nearest `knowledge/` directory below the Git boundary, as the `wayfinder`
   command does from its working directory.
@@ -316,7 +316,7 @@ Future<void> main() async {
   and returns the new text. Relocking keeps exactly the commits the lock
   pins, runs no Git, and leaves Profile skills alone, as `skills: false`
   does. Before writing anything it refuses an edit that changes a Profile,
-  source or binding the lock does not pin as it stands, and a missing lock,
+  source, binding or knowledge source the lock does not pin as it stands, and a missing lock,
   with `lock-change-required` and its `ProfileLockChange`, and what
   selection would report, such as a package missing from the cache or a
   chain that no longer composes. A file it cannot read or replace throws
@@ -458,7 +458,9 @@ records these decisions.
 `WayfinderProjectConfig.toJson`, `WayfinderConfigEncoder` and
 `WayfinderConfigEditor` write `wayfinder.json` in its documented layout. The
 editor changes a Profile's source and bundles, the project's vocabulary and
-its actors, and keeps every field it does not model and every value as
+its actors, and the
+[knowledge sources](../../docs/wayfinder-configuration.md#knowledge-from-other-repositories),
+and keeps every field it does not model and every value as
 written. `encode(minimal: true)` also keeps the file's own bytes: it
 rewrites only the members the edits changed, so registering an actor adds
 exactly that actor, at the indentation and with the line endings the file

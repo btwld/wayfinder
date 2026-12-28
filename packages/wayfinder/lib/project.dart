@@ -88,6 +88,7 @@ export 'src/project/profile_cache.dart'
         ProfileMirrorPruneResult;
 export 'src/project/profile_resolver.dart'
     show
+        LockedKnowledgeSource,
         LockedPackage,
         ProfileFetch,
         ProfileFetchKind,

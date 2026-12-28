@@ -84,6 +84,36 @@ void main() {
     expect(found.bundles.single.name, 'knowledge');
   });
 
+  test('a config that names only knowledge sources keeps the knowledge '
+      'directory as the project\'s bundle', () async {
+    final config = File(p.join(project.path, 'wayfinder.json'));
+    await config.writeAsString(
+      jsonEncode({
+        'version': 1,
+        'knowledge_sources': {
+          'handbook': {
+            'git': 'https://example.com/handbook',
+            'ref': 'main',
+            'bundles': ['bundles/team'],
+          },
+        },
+      }),
+    );
+    for (final searchAncestors in [false, true]) {
+      final found = await WayfinderProject.discover(
+        project,
+        searchAncestors: searchAncestors,
+      );
+      expect(found.config?.path, config.path);
+      expect(found.bundles.single.path, 'knowledge');
+    }
+    await Directory(p.join(project.path, 'knowledge')).delete();
+    await expectLater(
+      WayfinderProject.discover(project),
+      failsWith('bundles-missing', contains('names no Profile')),
+    );
+  });
+
   test(
     'project config wins over an unrelated knowledge folder in a child',
     () async {

@@ -3,7 +3,7 @@
   "wayfinder.json add an unknown member to ": "is invalid at the root: has unknown property x-unknown",
   "wayfinder.json delete /version": "is invalid at the root: is missing required property version",
   "wayfinder.json retype /version": "is invalid at /version: must be 1",
-  "wayfinder.json delete /profiles": "is invalid at the root: is missing required property profiles",
+  "wayfinder.json delete /profiles": "is invalid at the root: must have profiles or knowledge_sources",
   "wayfinder.json retype /profiles": "is invalid at /profiles: must be an object",
   "wayfinder.json add an unknown member to /profiles": "is invalid at /profiles/x-unknown: must be an object",
   "wayfinder.json delete /profiles/bitwild-profile": "is invalid at /profiles: must not be empty",
