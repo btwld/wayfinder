@@ -1,5 +1,11 @@
 # 0.2.0 (unreleased)
 
+- Search in the text of documents. `KnowledgeDocumentText` parses a concept once
+  into the text a person reads, and `knowledgeTextMatches` gives the sections
+  that have every word of a query, each with its heading, its best line and the
+  ranges to mark. It needs no index or model. This adds `markdown` as a direct
+  dependency.
+
 - The reader now imports Material widgets from `material_ui` for Flutter 3.50.
   Christiano Higuto proposed this change in
   [#200](https://github.com/btwld/wayfinder/pull/200). It landed in

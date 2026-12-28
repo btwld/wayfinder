@@ -7,5 +7,6 @@ export 'knowledge_health_groups.dart';
 export 'knowledge_models.dart';
 export 'knowledge_resource.dart';
 export 'knowledge_severity.dart';
-export 'knowledge_title_match.dart';
+export 'knowledge_text_match.dart';
+export 'knowledge_title_match.dart' hide cutKnowledgeText;
 export 'knowledge_words.dart';
