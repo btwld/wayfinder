@@ -3,6 +3,7 @@ import 'dart:ui' as ui;
 
 import 'package:flutter/gestures.dart';
 import 'package:flutter/rendering.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter/widgets.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:wayfinder_flutter/src/graph/knowledge_graph_painter.dart';
@@ -182,6 +183,18 @@ void main() {
 
     await mouse.moveTo(Offset.zero);
     await tester.pumpAndSettle();
+    await expectStands('A', 'B', stands: true);
+    await expectStands('C', 'D', stands: false);
+
+    // The keyboard takes over from a pointer that rests on a node.
+    await mouse.moveTo(at(tester, 'D'));
+    await mouse.down(at(tester, 'D'));
+    await mouse.up();
+    await tester.pumpAndSettle();
+    expect(_card, findsOneWidget);
+    await tester.sendKeyEvent(LogicalKeyboardKey.arrowRight);
+    await tester.pumpAndSettle();
+    expect(_card, findsNothing);
     await expectStands('A', 'B', stands: true);
     await expectStands('C', 'D', stands: false);
   });

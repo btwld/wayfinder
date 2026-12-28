@@ -681,6 +681,8 @@ final class KnowledgeGraphCanvasState extends State<KnowledgeGraphCanvas>
 
   void _selectWithKeyboard(int index) {
     final id = scene.nodes[index].id;
+    // The selection stands out, not what a resting pointer is still on.
+    _hover.value = null;
     widget.onSelect(id);
     // The host may decline the selection or replace the scene.
     WidgetsBinding.instance.addPostFrameCallback((_) {
