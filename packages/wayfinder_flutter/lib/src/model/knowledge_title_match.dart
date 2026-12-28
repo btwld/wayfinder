@@ -86,7 +86,7 @@ List<KnowledgeTitleMatch> knowledgeTitleMatches(
       KnowledgeTitleMatch(
         concept: concept,
         score: score,
-        titleRanges: _merge(ranges),
+        titleRanges: mergeKnowledgeRanges(ranges),
       ),
     );
   }
@@ -148,7 +148,8 @@ List<KnowledgeTitleMatch> knowledgeTitleMatches(
   return score <= 0 ? null : (score: score, ranges: ranges);
 }
 
-List<KnowledgeTextRange> _merge(List<KnowledgeTextRange> ranges) {
+/// [ranges] sorted, with those that overlap or touch joined.
+List<KnowledgeTextRange> mergeKnowledgeRanges(List<KnowledgeTextRange> ranges) {
   if (ranges.length < 2) return ranges;
   final sorted = [...ranges]..sort((a, b) => a.start.compareTo(b.start));
   final merged = <KnowledgeTextRange>[sorted.first];
@@ -183,7 +184,7 @@ List<KnowledgeTextRange> knowledgeQueryRanges(String text, String query) {
       from = at + word.length;
     }
   }
-  return _merge(ranges);
+  return mergeKnowledgeRanges(ranges);
 }
 
 /// A passage cut to about [length] characters around its first match of
@@ -192,21 +193,46 @@ String knowledgeSnippet(String text, String query, {int length = 220}) {
   final flat = text.replaceAll(RegExp(r'\s+'), ' ').trim();
   if (flat.length <= length) return flat;
   final ranges = knowledgeQueryRanges(flat, query);
-  var start = ranges.isEmpty ? 0 : ranges.first.start - length ~/ 3;
+  return cutKnowledgeText(
+    flat,
+    keep: ranges.firstOrNull,
+    before: length ~/ 3,
+    length: length,
+  );
+}
+
+/// [text] cut to about [length] characters, on word boundaries, with `…`
+/// where it was cut. It starts at most [before] characters ahead of [keep],
+/// which stays whole, or at the start of [text] when [keep] is null.
+String cutKnowledgeText(
+  String text, {
+  required KnowledgeTextRange? keep,
+  required int before,
+  required int length,
+}) {
+  var start = keep == null ? 0 : keep.start - before;
   if (start < 0) start = 0;
   if (start > 0) {
-    final space = flat.indexOf(' ', start);
-    if (space >= 0 && space < ranges.first.start) start = space + 1;
+    final space = text.indexOf(' ', start);
+    if (space >= 0 && space < keep!.start) start = space + 1;
   }
   var end = start + length;
-  if (end >= flat.length) {
-    end = flat.length;
+  if (end >= text.length) {
+    end = text.length;
   } else {
-    final space = flat.lastIndexOf(' ', end);
-    if (space > start && (ranges.isEmpty || space >= ranges.first.end)) {
+    final space = text.lastIndexOf(' ', end);
+    if (space > start && (keep == null || space >= keep.end)) {
       end = space;
     }
+    if (keep != null && end < keep.end) end = keep.end;
   }
-  return '${start > 0 ? '…' : ''}${flat.substring(start, end)}'
-      '${end < flat.length ? '…' : ''}';
+  // With no space to cut at, keep both halves of a surrogate pair together:
+  // Flutter cannot lay out one half.
+  if (_splitsPair(text, start)) start--;
+  if (_splitsPair(text, end)) end++;
+  return '${start > 0 ? '…' : ''}${text.substring(start, end)}'
+      '${end < text.length ? '…' : ''}';
 }
+
+bool _splitsPair(String text, int at) =>
+    at > 0 && at < text.length && (text.codeUnitAt(at) & 0xFC00) == 0xDC00;

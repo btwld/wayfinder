@@ -155,6 +155,18 @@ void main() {
       });
     }
 
+    test('a first match longer than the passage stays whole', () {
+      final long = 'x' * 80;
+      expect(
+        knowledgeSnippet(
+          '${'word ' * 20}$long ${'word ' * 20}',
+          long,
+          length: 60,
+        ),
+        contains(long),
+      );
+    });
+
     test('with no match, the passage is cut from its start', () {
       final snippet = knowledgeSnippet('word ' * 100, 'absent', length: 60);
       expect(snippet, startsWith('word'));

@@ -1,5 +1,11 @@
 # 0.2.0 (unreleased)
 
+- Search in the text of documents. `KnowledgeDocumentText` parses a concept once
+  into the text a person reads, and `knowledgeTextMatches` gives the sections
+  that have every word of a query, each with its heading, its best line and the
+  ranges to mark. It needs no index or model. This adds `markdown` as a direct
+  dependency.
+
 - Make the graph readable at rest. The selected concept stands out with its
   lines and the concepts at their other end. Pointing at another one moves the
   highlight. Other lines are now 70% of the muted colour, and only highlighted

@@ -123,8 +123,12 @@ Conformance validation remains a separate native operation; this reader has no
 validation execution or bundle-conversion surface. Core reports and
 OKF → engine → Profile authority are unchanged.
 
-Search is absent: no mandatory search/index/status/model stubs or synthetic
-readiness states. Optional semantic search belongs at a future controller
+The reader has no search: no mandatory search/index/status/model stubs or
+synthetic readiness states. A host that offers one can match titles with
+`knowledgeTitleMatches` and the text of documents with `knowledgeTextMatches`;
+both read captured concepts and need no index. Keep one `KnowledgeDocumentText`
+for each concept while its snapshot is open: making one parses the document.
+Optional semantic search belongs at a future controller
 injection seam after pinned-query provenance and the prepared index changes are
 integrated. That future work must preserve context, statuses, notices and source
 provenance, not reuse the removed lossy provisional DTOs. Remote providers,
