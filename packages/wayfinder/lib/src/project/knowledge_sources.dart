@@ -664,6 +664,14 @@ Future<List<GitTreeFile>> _listSource(
   required bool borrowed,
   bool allowMissing = false,
 }) async {
+  if (!KnowledgeCopies.markerFits(id, source, commit)) {
+    throw WayfinderException(
+      'knowledge-source-too-large',
+      'Knowledge source $id names too many bundles for the '
+          '${KnowledgeCopies.marker} marker of its copy, which wayfinder '
+          'reads up to 64 KiB.',
+    );
+  }
   final files = <GitTreeFile>[];
   for (final bundle in source.bundles) {
     if (allowMissing &&

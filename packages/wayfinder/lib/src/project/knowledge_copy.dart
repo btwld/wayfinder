@@ -204,6 +204,23 @@ abstract final class KnowledgeCopies {
     'bundles': source.bundles.sorted((left, right) => left.compareTo(right)),
   };
 
+  static String _markerText(
+    KnowledgeSourceId id,
+    WayfinderKnowledgeSource source,
+    String commit,
+  ) =>
+      '${const JsonEncoder.withIndent('  ').convert(_markerJson(id, source, commit))}\n';
+
+  /// Whether the marker of this copy is short enough to be read back. A
+  /// longer one would make the installed copy look like someone else's.
+  static bool markerFits(
+    KnowledgeSourceId id,
+    WayfinderKnowledgeSource source,
+    String commit,
+  ) =>
+      utf8.encode(_markerText(id, source, commit)).length <=
+      ownedMarkerMaxBytes;
+
   /// The real path of [directory], or null when a link or a file is in its
   /// way, where a write would leave the project.
   static Future<String?> _root(String projectRoot) async {
@@ -246,11 +263,7 @@ abstract final class KnowledgeCopies {
     await ensureIgnored(projectRoot);
     final target = Directory(p.join(root, id.value));
     await StagedDirectory(target, files).install(
-      marker: (
-        name: marker,
-        text:
-            '${const JsonEncoder.withIndent('  ').convert(_markerJson(id, source, commit))}\n',
-      ),
+      marker: (name: marker, text: _markerText(id, source, commit)),
       checkTarget: () async {
         await check();
         return target.exists();

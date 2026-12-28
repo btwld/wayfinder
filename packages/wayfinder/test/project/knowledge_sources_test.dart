@@ -748,6 +748,21 @@ void main() {
         ),
         throwsA(failure('knowledge-source-too-large', contains('5001 files'))),
       );
+
+      await expectLater(
+        sources.put(
+          project.path,
+          _handbook,
+          source(
+            repository,
+            bundles: [
+              for (var index = 0; index < 1000; index++)
+                'bundles/${'$index'.padLeft(70, 'b')}',
+            ],
+          ),
+        ),
+        throwsA(failure('knowledge-source-too-large', contains('marker'))),
+      );
       expect(await snapshot(), isEmpty);
     });
   });
