@@ -358,14 +358,35 @@ final class KnowledgeGraphPainter extends CustomPainter {
       // A line that goes under the name stops at the dot, so no piece of it
       // shows between them. All of these come before the first name, since
       // one may reach under the name of another dot.
-      final (near, far) = switch (side) {
-        KnowledgeGraphNameSide.below => (box.topLeft, box.topRight),
-        KnowledgeGraphNameSide.above => (box.bottomLeft, box.bottomRight),
-        KnowledgeGraphNameSide.right => (box.topLeft, box.bottomLeft),
-        KnowledgeGraphNameSide.left => (box.topRight, box.bottomRight),
+      final Rect(:topLeft, :topRight, :bottomLeft, :bottomRight) = box;
+      final corners = switch (side) {
+        KnowledgeGraphNameSide.below => [
+          topRight,
+          bottomRight,
+          bottomLeft,
+          topLeft,
+        ],
+        KnowledgeGraphNameSide.above => [
+          bottomLeft,
+          topLeft,
+          topRight,
+          bottomRight,
+        ],
+        KnowledgeGraphNameSide.right => [
+          topLeft,
+          topRight,
+          bottomRight,
+          bottomLeft,
+        ],
+        KnowledgeGraphNameSide.left => [
+          bottomRight,
+          bottomLeft,
+          topLeft,
+          topRight,
+        ],
       };
       canvas.drawPath(
-        Path()..addPolygon([positions[i], near, far], true),
+        Path()..addPolygon([positions[i], ...corners], true),
         background,
       );
     }
