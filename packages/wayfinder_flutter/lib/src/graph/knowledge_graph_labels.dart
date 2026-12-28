@@ -37,25 +37,25 @@ class KnowledgeGraphLabels {
   String get inText => 'In text';
 
   /// A link written in a concept's text, when the edge names no relationship.
-  String get linkedInText => 'Linked in text';
+  String get linkedInText => 'in the text';
 
   /// A link from a concept's resource.
-  String get resourceLink => 'Resource';
+  String get resourceLink => 'resource';
 
   /// A link from a concept's source.
-  String get sourceLink => 'Source';
+  String get sourceLink => 'source';
 
   /// A link from a concept's computation.
-  String get computationLink => 'Computation';
+  String get computationLink => 'computation';
 
   /// A link from a concept's executor.
-  String get executorLink => 'Executor';
+  String get executorLink => 'executor';
 
   /// A link from a concept's attester.
-  String get attesterLink => 'Attester';
+  String get attesterLink => 'attester';
 
   /// A typed relationship that names no type of its own.
-  String get relatedLink => 'Related';
+  String get relatedLink => 'related';
 
   /// What [origin] is called when the edge names no relationship.
   String linkOrigin(KnowledgeLinkOrigin origin) => switch (origin) {
@@ -67,6 +67,14 @@ class KnowledgeGraphLabels {
     KnowledgeLinkOrigin.attesterResource => attesterLink,
     KnowledgeLinkOrigin.relationships => relatedLink,
   };
+
+  /// One link on a line's card: [source] links to [target], and [how] is its
+  /// relationship or its [linkOrigin].
+  String link(String source, String target, String how) =>
+      '$source links to $target · $how';
+
+  /// How many broken links a node has, on its card and announced.
+  String brokenLinks(int count) => knowledgeCount(count, 'broken link');
 
   /// How many concepts and links are in view.
   String stats(int concepts, int links) =>
@@ -82,6 +90,9 @@ class KnowledgeGraphLabels {
 
   /// Announced for the concept a local graph centres on.
   String get focus => 'focus';
+
+  /// Announced for the open document, which has a ring, unless it is [focus].
+  String get isOpen => 'open';
 
   /// Announced for a node with findings of [severity].
   String hasFindings(KnowledgeSeverity severity) => 'has ${severity.plural}';

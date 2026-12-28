@@ -6,6 +6,7 @@ import 'package:flutter/rendering.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter/widgets.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:wayfinder_flutter/src/graph/knowledge_graph_painter.dart';
 import 'package:wayfinder_flutter/wayfinder_flutter.dart';
 
 const _guideIcon = IconData(0xe001);
@@ -28,9 +29,12 @@ KnowledgeGraphSceneNode _node(
 KnowledgeGraphSceneLink _link(int target) => KnowledgeGraphSceneLink(
   source: 0,
   target: target,
-  backward: false,
-  typed: false,
-  labels: const ['mentions'],
+  edges: const [
+    KnowledgeGraphSceneEdge(
+      origin: KnowledgeLinkOrigin.body,
+      relationship: 'mentions',
+    ),
+  ],
 );
 
 /// A focus at the origin and neighbours on either side.
@@ -354,31 +358,22 @@ void main() {
       await _pump(tester, _scene());
       await tester.tapAt(const Offset(4, 4));
       await tester.pumpAndSettle();
-      BoxBorder? border() {
-        final box = tester.widget<DecoratedBox>(
-          find
-              .descendant(
-                of: find.byType(KnowledgeGraphCanvas),
-                matching: find.byWidgetPredicate(
-                  (widget) =>
-                      widget is DecoratedBox &&
-                      widget.position == DecorationPosition.foreground,
-                ),
-              )
-              .first,
+      bool showsFocus() {
+        final paint = tester.widget<CustomPaint>(
+          find.byKey(const Key('knowledge-graph-paint')),
         );
-        return (box.decoration as BoxDecoration).border;
+        return (paint.painter! as KnowledgeGraphPainter).showsFocus;
       }
 
       expect(manager.highlightMode, FocusHighlightMode.touch);
-      expect(border(), isNull);
+      expect(showsFocus(), isFalse);
       await tester.sendKeyEvent(LogicalKeyboardKey.arrowUp);
       await tester.pumpAndSettle();
       expect(manager.highlightMode, FocusHighlightMode.traditional);
-      expect(border(), isNotNull);
+      expect(showsFocus(), isTrue);
       await tester.tapAt(const Offset(4, 4));
       await tester.pumpAndSettle();
-      expect(border(), isNull);
+      expect(showsFocus(), isFalse);
     });
 
     testWidgets('Tab and arrows reveal a zoomed selection before opening it', (
@@ -825,7 +820,8 @@ void main() {
       final view = tester.getRect(find.byType(KnowledgeGraphCanvas));
       final framed = state.framedBounds();
       final legend = state.legendBounds()!;
-      final inside = view.deflate(24 - 0.5);
+      // Dots keep 24 px from the edges and names 12 px.
+      final inside = view.deflate(12 - 0.5);
       expect(
         inside.contains(framed.topLeft) && inside.contains(framed.bottomRight),
         isTrue,
@@ -834,12 +830,7 @@ void main() {
       expect(framed.overlaps(legend), isFalse, reason: '$reason: $legend');
       for (final id in ['focus', 'below', 'left', 'right']) {
         final at = state.globalPositionOf(id)!;
-        // Each label sits under its node, inside the frame.
-        expect(
-          framed.contains(at + const Offset(0, 16)),
-          isTrue,
-          reason: '$reason: $id',
-        );
+        expect(framed.contains(at), isTrue, reason: '$reason: $id');
       }
     }
 

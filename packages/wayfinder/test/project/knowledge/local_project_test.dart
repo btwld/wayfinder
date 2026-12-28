@@ -319,7 +319,15 @@ void main() {
       expect((await s.read(s.files.last.handle)).bytes, [255, 128]);
       await expectLater(
         s.bundles.single.graph(),
-        throwsA(failure(KnowledgeFailureCode.graphRefused)),
+        throwsA(
+          allOf(
+            failure(KnowledgeFailureCode.graphRefused),
+            isA<KnowledgeFailure>().having((f) => f.paths, 'paths', [
+              'knowledge/bad.md',
+              'knowledge/invalid.md',
+            ]),
+          ),
+        ),
       );
       expect(s.bundles.single.concepts, isEmpty);
       await p.close();

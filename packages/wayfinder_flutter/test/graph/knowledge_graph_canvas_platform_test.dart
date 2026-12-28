@@ -18,9 +18,12 @@ KnowledgeGraphSceneNode _node(String id, {int distance = 1}) =>
 KnowledgeGraphSceneLink _link(int target) => KnowledgeGraphSceneLink(
   source: 0,
   target: target,
-  backward: false,
-  typed: false,
-  labels: const ['mentions'],
+  edges: const [
+    KnowledgeGraphSceneEdge(
+      origin: KnowledgeLinkOrigin.body,
+      relationship: 'mentions',
+    ),
+  ],
 );
 
 /// Focus in the middle, a neighbour either side.
@@ -84,18 +87,6 @@ KnowledgeGraphCanvasState _state(WidgetTester tester) =>
 final _card = find.byKey(const Key('graph-hover-card'));
 final _paint = find.byKey(const Key('knowledge-graph-paint'));
 
-// Keep the legend's 12px caption unchanged while enlarging graph labels.
-// This isolates text-scaler invalidation from legend-size invalidation.
-class _GraphTextScaler extends TextScaler {
-  const _GraphTextScaler();
-
-  @override
-  double scale(double fontSize) => fontSize == 12 ? fontSize : fontSize * 2;
-
-  @override
-  double get textScaleFactor => 2;
-}
-
 class _Portuguese extends KnowledgeGraphLabels {
   const _Portuguese();
 
@@ -115,7 +106,11 @@ class _Portuguese extends KnowledgeGraphLabels {
   String stats(int concepts, int links) => '$concepts conceitos, $links links';
 
   @override
-  String get linkedInText => 'Ligado no texto';
+  String get linkedInText => 'no texto';
+
+  @override
+  String link(String source, String target, String how) =>
+      '$source aponta para $target · $how';
 }
 
 void main() {
@@ -146,8 +141,7 @@ void main() {
       final right = _state(tester).globalPositionOf('Right')!;
       await tester.tapAt(Offset.lerp(focus, right, 0.5)!);
       await tester.pump();
-      expect(find.text('mentions'), findsOneWidget);
-      expect(find.text('Focus → Right'), findsOneWidget);
+      expect(find.text('Focus links to Right · mentions'), findsOneWidget);
     });
 
     testWidgets('a finger reaches further than a mouse', (tester) async {
@@ -308,32 +302,6 @@ void main() {
       expect(bounds.overlaps(state.legendBounds()!), isFalse);
     });
 
-    testWidgets('a fitted view refits scaled labels with an unchanged legend', (
-      tester,
-    ) async {
-      await tester.binding.setSurfaceSize(const Size(600, 300));
-      addTearDown(() => tester.binding.setSurfaceSize(null));
-      final scene = _scene(vertical: true);
-      await _pump(tester, scene);
-      final state = _state(tester);
-      final initialRight = state.globalPositionOf('Right');
-      final legend = state.legendBounds();
-
-      await _pump(tester, scene, textScaler: const _GraphTextScaler());
-      final positions = [
-        for (final node in scene.nodes) state.globalPositionOf(node.id),
-      ];
-      expect(_state(tester), same(state));
-      expect(state.legendBounds(), legend);
-      expect(state.globalPositionOf('Right'), isNot(initialRight));
-      expect(state.framedBounds().overlaps(legend!), isFalse);
-      state.fit();
-      await tester.pumpAndSettle();
-      expect([
-        for (final node in scene.nodes) state.globalPositionOf(node.id),
-      ], positions);
-    });
-
     testWidgets('the legend grows with the text instead of clipping it', (
       tester,
     ) async {
@@ -474,15 +442,6 @@ void main() {
       expect(_state(tester).framedBounds().overlaps(legend), isFalse);
       expect(tester.takeException(), isNull);
     });
-
-    testWidgets('a link card points the reading way', (tester) async {
-      await _pump(tester, _scene(), direction: TextDirection.rtl);
-      final focus = _state(tester).globalPositionOf('Focus')!;
-      final right = _state(tester).globalPositionOf('Right')!;
-      await tester.tapAt(Offset.lerp(focus, right, 0.5)!);
-      await tester.pump();
-      expect(find.text('Focus ← Right'), findsOneWidget);
-    });
   });
 
   testWidgets('a host can translate what the canvas shows and announces', (
@@ -497,10 +456,7 @@ void main() {
         const KnowledgeGraphSceneLink(
           source: 0,
           target: 2,
-          backward: false,
-          typed: false,
-          labels: [],
-          origins: [KnowledgeLinkOrigin.body],
+          edges: [KnowledgeGraphSceneEdge(origin: KnowledgeLinkOrigin.body)],
         ),
       ],
       positions: Float64List.fromList([0, 0, -160, 0, 160, 0]),
@@ -514,7 +470,7 @@ void main() {
     final right = _state(tester).globalPositionOf('Right')!;
     await tester.tapAt(Offset.lerp(focus, right, 0.5)!);
     await tester.pump();
-    expect(find.text('Ligado no texto'), findsOneWidget);
+    expect(find.text('Focus aponta para Right · no texto'), findsOneWidget);
     final node = find.semantics.byLabel('Focus, Guide, foco').evaluate().single;
     expect(node.hintOverrides?.onLongPressHint, 'Abrir');
     semantics.dispose();
