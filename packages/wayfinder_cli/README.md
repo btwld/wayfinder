@@ -19,6 +19,13 @@ directory is supported. Discovery stops at a Git repository boundary. Bundle
 filters use folder names; ambiguous names require an explicit path. These
 commands do not fetch Profile sources or install bundles.
 
+`get` and `upgrade` also copy the bundles of the project's
+[knowledge sources](../../docs/wayfinder-configuration.md#knowledge-from-other-repositories)
+into `.wayfinder/knowledge/`. Project search, index, lookup and query read
+those copies, named `<source id>/<folder name>`, and warn on stderr about a
+source without a current copy. A source that `get` cannot fetch does not stop
+the rest, and the command exits with 2.
+
 Search ranks matches across all selected bundles with one query embedding and
 one global `--limit`. Project JSON adds `bundles`, plus `bundle` and `bundlePath`
 on each hit; text citations include the project-relative bundle path. Source

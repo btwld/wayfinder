@@ -26,7 +26,11 @@ A later failure or disconnect can leave an earlier bundle indexed.
 
 Otherwise use the **CLI**. Search/index default to all project bundles listed by
 the nearest `wayfinder.json`, or conventional `knowledge/` without configuration.
-Use `--bundle <folder-name>` to filter; explicit paths still select one bundle:
+Use `--bundle <folder-name>` to filter; explicit paths still select one bundle.
+Both interfaces also read the project's knowledge sources, bundles of other
+repositories that `wayfinder get` copies to `.wayfinder/knowledge/<source>/`.
+Their names are `<source>/<folder-name>`. Never edit a copy: change the
+knowledge in its own repository. Project validation leaves the copies out.
 
 ```sh
 wayfinder validate <bundle> [--config=wayfinder.json] [--fix] [--output=json|sarif]
@@ -103,6 +107,7 @@ is a separate review. Route by task:
 | Wayfinder reports a newer release | `wayfinder update` upgrades the runtime and refreshes these skills. |
 | Tools search only one bundle | Unset `WAYFINDER_KNOWLEDGE_DIR` and launch `wayfinder mcp` from the project. For an existing `.mcp.json`, run `wayfinder setup --force` and restart the host. Explicit bundle launches intentionally search only that bundle. |
 | No project bundles found | Start the host from the consuming project and check `wayfinder.json`'s `applies_to` paths, or the conventional `knowledge/` directory. Discovery never fetches bundles. |
+| `Knowledge source <id>: ...` (a CLI warning, or `unread_sources` in MCP results) | The results leave that source out. Do what the message says, usually `wayfinder get`, and rerun. |
 | `Index is missing` / `Index is stale` / `Saved index is incomplete or incompatible` / `The saved index has another configuration` / `Index belongs to another bundle` / `Embedding configuration changed` (each ends `Run wayfinder index <bundle>.`) | Run `index` on the same bundle, then search again. The first `index` after upgrading from Wayfinder 0.2 rebuilds every bundle. |
 | `Knowledge changed while indexing` / `during search` | Files changed mid-command. Let edits finish and rerun. |
 | `Index is busy` | Another Wayfinder command is indexing this bundle or deleting its index. Search still works meanwhile; retry the index after it finishes. |

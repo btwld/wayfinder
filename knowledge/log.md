@@ -2,7 +2,7 @@
 
 ## 2026-12-28
 
-* **Creation**: [Read knowledge from other repositories](architecture/read-knowledge-from-other-repositories.md) A project names knowledge bundles of other repositories, and the lock pins their commits.
+* **Creation**: [Read knowledge from other repositories](architecture/read-knowledge-from-other-repositories.md) A project names knowledge bundles of other repositories, the lock pins their commits, and `get` copies them into the project.
 
 ## 2026-12-16
 
