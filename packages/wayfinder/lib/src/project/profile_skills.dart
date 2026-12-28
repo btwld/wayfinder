@@ -9,6 +9,7 @@ import 'package:path/path.dart' as p;
 import '../profile_package.dart';
 import '../validation.dart' show SelectedProfile;
 import 'exception.dart';
+import 'owned_directory.dart';
 import 'profile_resolver.dart'
     show ProfileSkillDirectoriesException, WayfinderProfileResolutionException;
 
@@ -18,7 +19,7 @@ typedef SkillRevision = ({ProfileId id, String release, String commit});
 /// One file of a Profile skill at its locked commit, by its POSIX path under
 /// the skill directory. [executable] is Git's `100755` mode, which a skill
 /// script needs to run directly.
-typedef SkillFile = ({String path, List<int> bytes, bool executable});
+typedef SkillFile = InstalledFile;
 
 /// An installed `SKILL.md`, as [ProfileSkills.read] returns it. [truncated]
 /// is true when the file holds more than the read's `maxBytes`, so [text] is
@@ -516,7 +517,7 @@ abstract final class ProfileSkills {
     // otherwise. Only this path is read afterwards, and only when it holds
     // a regular file just before it is opened.
     Future<String?> confined(String path) async {
-      final resolved = await _realPath(path);
+      final resolved = await realPathOf(path);
       return resolved != null && p.isWithin(real, resolved) ? resolved : null;
     }
 
@@ -529,11 +530,11 @@ abstract final class ProfileSkills {
             skillFile == null ||
             await _revisionIn(File(markerFile), followLinks: false) !=
                 revision ||
-            !await _isRegularFile(skillFile)) {
+            !await isRegularFile(skillFile)) {
           continue;
         }
         final text = await _readText(File(skillFile), maxBytes);
-        final now = await _realPath(skillFile);
+        final now = await realPathOf(skillFile);
         if (now != null &&
             p.equals(now, skillFile) &&
             await _revisionIn(File(markerFile), followLinks: false) ==
@@ -555,7 +556,7 @@ abstract final class ProfileSkills {
     if (maxBytes == null) {
       return (text: utf8.decode(await file.readAsBytes()), truncated: false);
     }
-    final (:bytes, :more) = await _readPrefix(file, maxBytes);
+    final (:bytes, :more) = await readFilePrefix(file, maxBytes);
     if (!more) return (text: utf8.decode(bytes), truncated: false);
     // bytes holds one byte past the limit. Keep whole characters: step back
     // over the continuation bytes (10xxxxxx) of one cut at the limit.
@@ -568,32 +569,6 @@ abstract final class ProfileSkills {
       text: utf8.decode(Uint8List.sublistView(bytes, 0, end)),
       truncated: true,
     );
-  }
-
-  /// [file]'s first `limit + 1` bytes at most, and whether it holds more
-  /// than [limit]. Never reads further.
-  static Future<({Uint8List bytes, bool more})> _readPrefix(
-    File file,
-    int limit,
-  ) async {
-    const chunkBytes = 64 * 1024;
-    final handle = await file.open();
-    try {
-      final builder = BytesBuilder(copy: false);
-      while (builder.length <= limit) {
-        // `limit + 1` would overflow for the largest int.
-        final remaining = limit - builder.length;
-        final chunk = await handle.read(
-          remaining < chunkBytes ? remaining + 1 : chunkBytes,
-        );
-        if (chunk.isEmpty) break;
-        builder.add(chunk);
-      }
-      final bytes = builder.takeBytes();
-      return (bytes: bytes, more: bytes.length > limit);
-    } finally {
-      await handle.close();
-    }
   }
 
   /// The skill revision of each package in [selection]'s chain that ships a
@@ -626,7 +601,7 @@ abstract final class ProfileSkills {
       for (final root in roots)
         (
           root: root,
-          real: switch (await _realPath(p.join(projectRoot, root))) {
+          real: switch (await realPathOf(p.join(projectRoot, root))) {
             final resolved? when p.isWithin(project, resolved) => resolved,
             _ => null,
           },
@@ -634,35 +609,10 @@ abstract final class ProfileSkills {
     ];
   }
 
-  /// [path] with every symbolic link resolved, appending the segments that
-  /// do not exist yet to the nearest existing ancestor; null when a link
-  /// does not resolve.
-  static Future<String?> _realPath(
-    String path, {
-    bool directory = false,
-  }) async {
-    final missing = <String>[];
-    var existing = path;
-    while (await FileSystemEntity.type(existing, followLinks: false) ==
-        FileSystemEntityType.notFound) {
-      missing.insert(0, p.basename(existing));
-      existing = p.dirname(existing);
-    }
-    try {
-      if (directory && !await Directory(existing).exists()) return null;
-      return p.joinAll([
-        await Directory(existing).resolveSymbolicLinks(),
-        ...missing,
-      ]);
-    } on FileSystemException {
-      return null;
-    }
-  }
-
   /// Only write through the physical parent we inspected. A file in place
   /// of a missing ancestor also invalidates a planned destination.
   static Future<void> _checkRoot(String real) async {
-    if (await _realPath(real, directory: true) != real) throw _skillsChanged;
+    if (await realPathOf(real, directory: true) != real) throw _skillsChanged;
   }
 
   /// Why `get` may not install Profile skills under [projectRoot], or null
@@ -747,34 +697,35 @@ abstract final class ProfileSkills {
     final writes = [
       for (final (:root, :real) in resolved)
         if (seen.add(real!))
-          _StagedWrite(root, Directory(p.join(real, id)), files),
+          (
+            root: root,
+            staged: StagedDirectory(Directory(p.join(real, id)), files),
+          ),
     ];
     for (final write in writes) {
-      for (final (:file, :path) in write.targets) {
-        if (!p.isWithin(write.staged.path, path)) {
-          throw ArgumentError.value(
-            file.path,
-            'files',
-            'is not a path inside the skill',
-          );
-        }
+      if (write.staged.escapingFile case final path?) {
+        throw ArgumentError.value(
+          path,
+          'files',
+          'is not a path inside the skill',
+        );
       }
     }
-    ProfileSkillDirectoriesException unmarked(_StagedWrite write) =>
+    ProfileSkillDirectoriesException unmarked(String root) =>
         ProfileSkillDirectoriesException([
           ProfileSkillDirectory(
             profile: revision.id,
-            root: write.root,
-            path: '${write.root}/$id',
+            root: root,
+            path: '$root/$id',
             state: ProfileSkillDirectoryState.unmarked,
           ),
         ]);
-    Future<bool> checkTarget(_StagedWrite write) async {
-      await _checkRoot(write.target.parent.path);
-      final occupied = await _occupied(write.target);
-      final installed = occupied ? await _ownedRevision(write.target) : null;
-      if (occupied && installed?.id != revision.id) throw unmarked(write);
-      if (expected != null && installed != expected[write.root]) {
+    Future<bool> checkTarget(String root, Directory target) async {
+      await _checkRoot(target.parent.path);
+      final occupied = await _occupied(target);
+      final installed = occupied ? await _ownedRevision(target) : null;
+      if (occupied && installed?.id != revision.id) throw unmarked(root);
+      if (expected != null && installed != expected[root]) {
         throw _skillsChanged;
       }
       return occupied;
@@ -783,51 +734,19 @@ abstract final class ProfileSkills {
     // The resolver checked every root before writing the lock. Direct
     // callers still need a preflight of both before replacing either.
     if (expected == null) {
-      for (final write in writes) {
-        await checkTarget(write);
+      for (final (:root, :staged) in writes) {
+        await checkTarget(root, staged.target);
       }
     }
-    for (final write in writes) {
-      final _StagedWrite(:target, :staged, :old, :targets) = write;
+    for (final (:root, :staged) in writes) {
+      final target = staged.target;
       await _checkRoot(target.parent.path);
-      await target.parent.create(recursive: true);
-      try {
-        await _createMarked(staged, revision);
-        for (final (:file, :path) in targets) {
-          final written = File(path);
-          await written.parent.create(recursive: true);
-          await written.writeAsBytes(file.bytes, flush: true);
-        }
-        final executables = [
-          for (final (:file, :path) in targets)
-            if (file.executable) path,
-        ];
-        if (executables.isNotEmpty && !Platform.isWindows) {
-          final chmod = await Process.run('chmod', ['+x', ...executables]);
-          if (chmod.exitCode != 0) {
-            throw FileSystemException(
-              'could not mark skill files executable: ${chmod.stderr}',
-              staged.path,
-            );
-          }
-        }
-        Directory? previous;
-        if (await checkTarget(write)) {
-          await beforeReplace?.call(target.path);
-          previous = await target.rename(old);
-        }
-        try {
-          await staged.rename(target.path);
-        } on Object {
-          await previous?.rename(target.path);
-          rethrow;
-        }
-        onInstalled?.call(target);
-        await previous?.delete(recursive: true);
-      } on Object {
-        if (await staged.exists()) await staged.delete(recursive: true);
-        rethrow;
-      }
+      await staged.install(
+        marker: (name: marker, text: markerText(revision)),
+        checkTarget: () => checkTarget(root, target),
+        beforeReplace: () async => beforeReplace?.call(target.path),
+        onInstalled: () => onInstalled?.call(target),
+      );
     }
   }
 
@@ -884,7 +803,7 @@ abstract final class ProfileSkills {
       for (final entry in entries) {
         if (entry is! Directory) continue;
         final name = p.basename(entry.path);
-        final interrupted = _stagingNamePattern.firstMatch(name)?[1];
+        final interrupted = StagedDirectory.interrupted(name);
         final id = interrupted ?? (name.startsWith('.') ? null : name);
         if (id == null ||
             (interrupted == null && keep.any((kept) => kept.value == id))) {
@@ -902,10 +821,6 @@ abstract final class ProfileSkills {
     return found;
   }
 
-  static final _stagingNamePattern = RegExp(
-    r'^\.([a-z0-9-]+)\.(?:staged|old)-\d+-\d+$',
-  );
-
   /// The [marker] file's text for [revision].
   static String markerText(SkillRevision revision) {
     final text = const JsonEncoder.withIndent('  ').convert({
@@ -914,16 +829,6 @@ abstract final class ProfileSkills {
       'commit': revision.commit,
     });
     return '$text\n';
-  }
-
-  static Future<void> _createMarked(
-    Directory directory,
-    SkillRevision revision,
-  ) async {
-    await directory.create(recursive: true);
-    await File(
-      p.join(directory.path, marker),
-    ).writeAsString(markerText(revision), flush: true);
   }
 
   static Future<bool> _owned(Directory directory, String id) async =>
@@ -942,11 +847,6 @@ abstract final class ProfileSkills {
     );
   }
 
-  /// Far more than any [markerText] of a real release; a larger file is
-  /// never read whole, and [write] refuses a revision whose marker would be
-  /// larger.
-  static const _markerMaxBytes = 64 * 1024;
-
   /// The revision the marker [file] records; null when it is not a regular
   /// file just before it is opened, is larger than 64 KiB, or cannot be
   /// read or parsed. Without [followLinks], a symbolic link at [file] is
@@ -955,35 +855,19 @@ abstract final class ProfileSkills {
     File file, {
     bool followLinks = true,
   }) async {
-    try {
-      if (!await _isRegularFile(file.path, followLinks: followLinks)) {
+    if (await readOwnedMarker(file, followLinks: followLinks) case {
+      'id': final String id,
+      'release': final String release,
+      'commit': final String commit,
+    }) {
+      try {
+        return (id: ProfileId.parse(id), release: release, commit: commit);
+      } on FormatException {
         return null;
       }
-      final (:bytes, :more) = await _readPrefix(file, _markerMaxBytes);
-      if (more) return null;
-      if (jsonDecode(utf8.decode(bytes)) case {
-        'id': final String id,
-        'release': final String release,
-        'commit': final String commit,
-      }) {
-        return (id: ProfileId.parse(id), release: release, commit: commit);
-      }
-    } on FormatException {
-      return null;
-    } on FileSystemException {
-      return null;
     }
     return null;
   }
-
-  /// Whether [path] holds a regular file. Checked just before each open,
-  /// since opening a named pipe waits for a writer.
-  static Future<bool> _isRegularFile(
-    String path, {
-    bool followLinks = false,
-  }) async =>
-      await FileSystemEntity.type(path, followLinks: followLinks) ==
-      FileSystemEntityType.file;
 }
 
 /// The sentence for skill [roots] that resolve outside the project, naming
@@ -1001,40 +885,4 @@ String? skillRootsOutsideMessage(List<String> roots) {
 /// not fit.
 bool skillMarkerFits(SkillRevision revision) =>
     utf8.encode(ProfileSkills.markerText(revision)).length <=
-    ProfileSkills._markerMaxBytes;
-
-/// One skill root's part of [ProfileSkills.write]: the directory it
-/// replaces, the hidden sibling it stages the files in, and the name it
-/// moves the replaced directory to.
-final class _StagedWrite {
-  factory _StagedWrite(String root, Directory target, List<SkillFile> files) {
-    final prefix = p.join(target.parent.path, '.${p.basename(target.path)}.');
-    final stamp = '$pid-${DateTime.now().microsecondsSinceEpoch}';
-    final staged = '${prefix}staged-$stamp';
-    return _StagedWrite._(
-      root,
-      target,
-      Directory(staged),
-      '${prefix}old-$stamp',
-      [
-        for (final file in files)
-          (
-            file: file,
-            path: p.normalize(p.joinAll([staged, ...p.posix.split(file.path)])),
-          ),
-      ],
-    );
-  }
-
-  _StagedWrite._(this.root, this.target, this.staged, this.old, this.targets);
-
-  /// Project-relative, as `.claude/skills`.
-  final String root;
-  final Directory target;
-  final Directory staged;
-  final String old;
-
-  /// Each file with the path it is staged at, which [ProfileSkills.write]
-  /// checks lies inside [staged].
-  final List<({SkillFile file, String path})> targets;
-}
+    ownedMarkerMaxBytes;
