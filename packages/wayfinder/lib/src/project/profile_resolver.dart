@@ -19,6 +19,7 @@ import 'git.dart';
 import 'profile_cache.dart';
 import 'profile_skills.dart';
 import 'profile_status.dart';
+import 'source_mirrors.dart';
 
 /// One package as `wayfinder get` pinned it. [extendsId] names another
 /// entry of the same lock, so the lock stays flat however deep a chain is.
@@ -304,7 +305,7 @@ final class ProfileFetchRequiredException extends WayfinderException {
   ProfileFetchRequiredException(this.fetch, {required bool offline})
     : super(
         'fetch-required',
-        'Resolving needs to ${fetch.kind.wireValue} the Profile source '
+        'Resolving needs to ${fetch.kind.wireValue} the source '
             '${fetch.git}${fetch.ref == null ? '' : ' for ${fetch.ref}'}, '
             'and ${offline ? 'fetching is not allowed' : 'that fetch was not '
                       'allowed'}.',
@@ -590,15 +591,10 @@ final class WayfinderProfileResolver {
     required this.dataDirectory,
     GitRunner git = runGit,
     this.packageTimeout = ProfilePackage.parseTimeout,
-  }) : _runGit = git;
+  }) : _mirrors = SourceMirrors(dataDirectory, git);
 
   final Directory dataDirectory;
-  final GitRunner _runGit;
-
-  late final ProfileMirrorCache _mirrorCache = ProfileMirrorCache(
-    dataDirectory,
-    _runGit,
-  );
+  final SourceMirrors _mirrors;
 
   /// How long reading one Profile package, its rules' tests included, may
   /// run before it fails with `profile-timeout`.
@@ -1083,10 +1079,18 @@ final class WayfinderProfileResolver {
         for (final locked in chain)
           ProfileLocalCopy(
             locked: locked,
-            location: _gitLocation(locked.git, projectRoot),
-            hasMirror: await _repositoryCache(
-              _gitLocation(locked.git, projectRoot),
-            ).exists(),
+            location: WayfinderProfileSource.locationOf(
+              locked.git,
+              projectRoot: projectRoot,
+            ),
+            hasMirror: await _mirrors
+                .mirrorOf(
+                  WayfinderProfileSource.locationOf(
+                    locked.git,
+                    projectRoot: projectRoot,
+                  ),
+                )
+                .exists(),
             hasPackage: await _snapshotFile(
               locked.commit,
               locked.path,
@@ -1245,18 +1249,18 @@ final class WayfinderProfileResolver {
       for (final locked
           in lock.chainOf(bound.binding.id) ?? <LockedPackage>[]) {
         final snapshot = _snapshotFile(locked.commit, locked.path);
-        final mirror = _repositoryCache(
-          _gitLocation(locked.git, bound.projectRoot),
-        );
+        final mirror = _mirrors.mirrorOf(session.locationOf(locked.git));
         if (await snapshot.exists() || !await mirror.exists()) continue;
-        final held = await WayfinderFileLock.tryExclusive(_mirrorLock(mirror));
+        final held = await WayfinderFileLock.tryExclusive(
+          SourceMirrors.lockOf(mirror),
+        );
         if (held == null) continue;
         try {
-          await _mirrorCache.recordUse(
+          await _mirrors.cache.recordUse(
             mirror,
-            _gitLocation(locked.git, bound.projectRoot),
+            session.locationOf(locked.git),
           );
-          final result = await _git(session, [
+          final result = await _mirrors.git(session, [
             'show',
             '${locked.commit}:${locked.path}/wayfinder-profile.json',
           ], workingDirectory: mirror.path);
@@ -1717,7 +1721,7 @@ final class WayfinderProfileResolver {
   Future<ProfileMirrorPruneResult> pruneMirrors({
     Duration unusedFor = const Duration(days: 30),
     bool dryRun = false,
-  }) => _mirrorCache.prune(unusedFor: unusedFor, dryRun: dryRun);
+  }) => _mirrors.cache.prune(unusedFor: unusedFor, dryRun: dryRun);
 
   /// Deletes the `get` lock file of each project whose root no longer
   /// exists, such as a removed worktree, once no `get` has used it for
@@ -1844,8 +1848,8 @@ final class WayfinderProfileResolver {
           ? null
           : (configured, 'the configuration');
       final child = members.lastOrNull?.package.id;
-      final (resolved, package) = await _withSource(
-        source,
+      final (resolved, package) = await _mirrors.withSource(
+        GitSource.profile(source),
         session,
         (repository, at, borrowed) async => (
           at,
@@ -1858,8 +1862,7 @@ final class WayfinderProfileResolver {
             borrowed: borrowed,
           ),
         ),
-        commit: commit,
-        child: child,
+        commit: commit ?? _preferredCommit(source, session, child: child),
       );
       commit = resolved;
       if (members.any((member) => member.package.id == package.id)) {
@@ -1985,442 +1988,6 @@ final class WayfinderProfileResolver {
     return preferred;
   }
 
-  /// Missing borrowed objects may use an existing mirror at the same commit.
-  /// [readOnlyMirror] skips checkout for reads of already-resolved pins.
-  Future<T> _withSource<T>(
-    WayfinderProfileSource source,
-    _Session session,
-    Future<T> Function(Directory repository, String commit, bool borrowed)
-    action, {
-    String? commit,
-    ProfileId? child,
-    bool defaultBranch = false,
-    bool readOnlyMirror = false,
-  }) async {
-    var at = commit ?? _preferredCommit(source, session, child: child);
-    final borrowed = await _borrowedRepository(source, session);
-    if (borrowed != null) {
-      at ??= defaultBranch
-          ? await _headCommit(borrowed, source, session, borrowed: true)
-          : await _resolveRef(borrowed, source.ref, session, borrowed: true);
-      if (at != null &&
-          await _hasCommit(borrowed, at, session, borrowed: true)) {
-        try {
-          return await action(borrowed, at, true);
-        } on _BorrowedObjectUnavailable {
-          // Retry the existing mirror.
-        }
-      }
-    }
-    return _withMirror(source, session, (location, mirror) async {
-      if (borrowed != null) {
-        // This is recovery from existing storage, never a new clone or a
-        // refresh of a source already known to lack the required objects.
-        if (await mirror.exists()) {
-          at ??= defaultBranch
-              ? await _headCommit(mirror, source, session, borrowed: true)
-              : await _resolveRef(mirror, source.ref, session, borrowed: true);
-          if (at != null &&
-              await _hasCommit(mirror, at!, session, borrowed: true)) {
-            try {
-              return await action(mirror, at!, true);
-            } on _BorrowedObjectUnavailable {
-              // Neither store has the objects.
-            }
-          }
-        }
-        throw WayfinderProfileResolutionException(
-          'Profile revision ${at ?? source.ref} or its objects in ${source.git} '
-          'are unavailable locally and in the cached mirror. '
-          'Make the required objects available in the source repository.',
-        );
-      }
-      if (readOnlyMirror) return action(mirror, at!, false);
-      final resolved = defaultBranch && at == null
-          ? await _defaultBranchLocked(source, location, mirror, session)
-          : await _checkoutLocked(
-              source,
-              location,
-              mirror,
-              session,
-              child: child,
-              commit: at,
-            );
-      return action(mirror, resolved, false);
-    });
-  }
-
-  /// Canonical common directories identify shared Git storage, including
-  /// gitfiles and linked worktrees. Keep the source worktree as the read
-  /// context: its HEAD can differ from the project's. No Git locks or files
-  /// are written here; external Git changes can make a later read fail.
-  Future<Directory?> _borrowedRepository(
-    WayfinderProfileSource source,
-    _Session session,
-  ) async {
-    final location = _gitLocation(source.git, session.projectRoot);
-    // Convert only native paths and file URLs for discovery. In particular a
-    // Windows drive or UNC path must not become a relative path on POSIX.
-    // The declared/resolved location still keys every managed mirror.
-    Directory directory;
-    if (p.isAbsolute(location)) {
-      directory = Directory(location);
-    } else {
-      final uri = Uri.tryParse(location);
-      if (uri == null || uri.scheme != 'file') return null;
-      try {
-        directory = Directory.fromUri(uri);
-      } on ArgumentError {
-        return null;
-      }
-    }
-    if (!await directory.exists()) return null;
-    Future<String?> commonDirectory(String directory) async {
-      final result = await _git(session, [
-        'rev-parse',
-        '--git-common-dir',
-      ], workingDirectory: directory);
-      if (result.exitCode != 0) return null;
-      final path = p.normalize(p.join(directory, result.text.trim()));
-      try {
-        return await Directory(path).resolveSymbolicLinks();
-      } on FileSystemException {
-        return null;
-      }
-    }
-
-    final projectCommon = await commonDirectory(session.projectRoot);
-    if (projectCommon == null) return null;
-    final sourceCommon = await commonDirectory(directory.path);
-    if (sourceCommon == null || !p.equals(projectCommon, sourceCommon)) {
-      return null;
-    }
-    final supported = await _git(
-      session,
-      ['rev-parse', '--git-dir'],
-      workingDirectory: directory.path,
-      borrowed: true,
-    );
-    if (supported.exitCode != 0) return null;
-    return directory;
-  }
-
-  Future<String?> _headCommit(
-    Directory repository,
-    WayfinderProfileSource source,
-    _Session session, {
-    bool borrowed = false,
-  }) async {
-    final result = await _git(
-      session,
-      ['rev-parse', '--verify', 'HEAD^{commit}'],
-      workingDirectory: repository.path,
-      borrowed: borrowed,
-    );
-    if (result.exitCode == 0) return result.text.trim();
-    if (borrowed) return null;
-    throw WayfinderProfileResolutionException(
-      'Profile source ${source.git} has no default branch to resolve. Name a ref.',
-    );
-  }
-
-  Future<String> _defaultBranchLocked(
-    WayfinderProfileSource source,
-    String location,
-    Directory mirror,
-    _Session session,
-  ) async {
-    if (!await mirror.exists()) {
-      await _cloneMirror(
-        source,
-        location,
-        mirror,
-        session,
-        defaultBranch: true,
-      );
-    } else if (!session.offline) {
-      session.fetch(
-        ProfileFetchKind.refresh,
-        source,
-        location,
-        defaultBranch: true,
-      );
-      final result = await _git(session, [
-        'remote',
-        'update',
-        '--prune',
-        'origin',
-      ], workingDirectory: mirror.path);
-      _checkGit(result, 'refresh Profile source ${source.git}');
-      await _pinMirrorHead(this, session, mirror, source.git);
-    }
-    return (await _headCommit(mirror, source, session))!;
-  }
-
-  /// Runs [action] on the mirror of [source]'s repository while holding the
-  /// mirror's lock, so no other planner clones, refreshes or reads it
-  /// meanwhile. Waits up to [mirrorLockTimeout] for another holder. Callers
-  /// never nest it: one mirror's lock at a time cannot deadlock.
-  Future<T> _withMirror<T>(
-    WayfinderProfileSource source,
-    _Session session,
-    Future<T> Function(String location, Directory mirror) action,
-  ) async {
-    final location = _gitLocation(source.git, session.projectRoot);
-    final root = _repositoryCache(location);
-    await root.parent.create(recursive: true);
-    final WayfinderFileLock lock;
-    try {
-      lock = await WayfinderFileLock.exclusive(
-        _mirrorLock(root),
-        timeout: mirrorLockTimeout,
-        cancel: session.cancel,
-      );
-    } on TimeoutException {
-      throw ProfileResolutionBusyException.source(
-        source.git,
-        mirrorLockTimeout,
-      );
-    }
-    try {
-      final result = await action(location, root);
-      await _mirrorCache.recordUse(root, location);
-      return result;
-    } finally {
-      await lock.release();
-    }
-  }
-
-  static File _mirrorLock(Directory mirror) => File('${mirror.path}.lock');
-
-  /// The commit of [source] to read from its mirror [root], under the
-  /// mirror's lock. Keeps the commit the session pins for the source, then
-  /// one the previous lock pinned for the same source unless upgrading, and
-  /// fetches only when the mirror is missing or a ref must move. [child] is
-  /// the package that names [source] as its parent; null for a configured
-  /// source.
-  Future<String> _checkoutLocked(
-    WayfinderProfileSource source,
-    String location,
-    Directory root,
-    _Session session, {
-    ProfileId? child,
-    String? commit,
-  }) async {
-    final preferred = commit ?? _preferredCommit(source, session, child: child);
-    if (!await root.exists()) {
-      await _cloneMirror(source, location, root, session);
-    } else if (preferred == null &&
-        !_commitRef.hasMatch(source.ref) &&
-        !session.offline) {
-      session.fetch(ProfileFetchKind.refresh, source, location);
-      final result = await _git(session, [
-        'remote',
-        'update',
-        '--prune',
-        'origin',
-      ], workingDirectory: root.path);
-      _checkGit(result, 'refresh Profile source ${source.git}');
-    }
-    if (preferred == null) {
-      return _resolveRefWithFetch(root, source, session);
-    }
-    if (!await _hasCommit(root, preferred, session)) {
-      session.fetch(ProfileFetchKind.refresh, source, location);
-      final result = await _git(session, [
-        'remote',
-        'update',
-        '--prune',
-        'origin',
-      ], workingDirectory: root.path);
-      _checkGit(
-        result,
-        'refresh Profile source ${source.git} while finding locked commit '
-        '$preferred',
-      );
-      if (!await _hasCommit(root, preferred, session)) {
-        throw WayfinderProfileResolutionException(
-          'Locked commit $preferred of ${source.git} is unavailable even '
-          'after refreshing the source.',
-          remedy: DiagnosticRemedy.upgradeProfiles,
-        );
-      }
-    }
-    return preferred;
-  }
-
-  /// Clones [source]'s repository at [location] into the mirror [root],
-  /// under the mirror's lock.
-  Future<void> _cloneMirror(
-    WayfinderProfileSource source,
-    String location,
-    Directory root,
-    _Session session, {
-    bool defaultBranch = false,
-  }) async {
-    session.fetch(
-      ProfileFetchKind.clone,
-      source,
-      location,
-      defaultBranch: defaultBranch,
-    );
-    final temporary = Directory(
-      '${root.path}.tmp-$pid-${DateTime.now().microsecondsSinceEpoch}',
-    );
-    await _mirrorCache.recordTemporary(temporary);
-    try {
-      // --progress keeps a long clone writing, so runGit's inactivity
-      // timeout stops only a clone that stalls.
-      final result = await _git(session, [
-        'clone',
-        '--mirror',
-        '--progress',
-        '--',
-        location,
-        temporary.path,
-      ]);
-      _checkGit(result, 'clone Profile source ${source.git}');
-      await temporary.rename(root.path);
-    } on Object {
-      if (await temporary.exists()) await temporary.delete(recursive: true);
-      rethrow;
-    } finally {
-      // Retain ownership evidence if a partial clone cannot be deleted.
-      if (!await temporary.exists()) {
-        await _mirrorCache.forgetTemporary(temporary);
-      }
-    }
-  }
-
-  Future<GitResult> _git(
-    _Session session,
-    List<String> arguments, {
-    String? workingDirectory,
-    bool borrowed = false,
-  }) {
-    throwIfCancelled(session.cancel);
-    return _runGit(
-      [if (borrowed) ...wayfinderBorrowedGitOptions, ...arguments],
-      workingDirectory: workingDirectory,
-      cancel: session.cancel,
-    );
-  }
-
-  Future<bool> _hasCommit(
-    Directory repository,
-    String commit,
-    _Session session, {
-    bool borrowed = false,
-  }) async =>
-      (await _git(
-        session,
-        ['cat-file', '-e', '$commit^{commit}'],
-        workingDirectory: repository.path,
-        borrowed: borrowed,
-      )).exitCode ==
-      0;
-
-  /// Distinguishes an absent or wrong-kind path from unavailable objects after
-  /// a borrowed read fails. Walk parent trees: an entry records a child's type
-  /// even when that child's object is missing. A missing parent tree, however,
-  /// prevents deciding whether the requested path exists and needs recovery.
-  Future<bool> _borrowedPathHasType(
-    Directory repository,
-    String commit,
-    String path,
-    String expectedType,
-    _Session session,
-  ) async {
-    final segments = p.posix.split(p.posix.normalize(path));
-    var tree = '$commit^{tree}';
-    for (var index = 0; index < segments.length; index++) {
-      final listing = await _git(
-        session,
-        ['ls-tree', '--full-tree', '-z', tree],
-        workingDirectory: repository.path,
-        borrowed: true,
-      );
-      if (listing.exitCode != 0) throw const _BorrowedObjectUnavailable();
-      final entry = listing.text.split('\x00').where((entry) {
-        final tab = entry.indexOf('\t');
-        return tab >= 0 && entry.substring(tab + 1) == segments[index];
-      }).firstOrNull;
-      if (entry == null) return false;
-      final [_, type, object] = entry
-          .substring(0, entry.indexOf('\t'))
-          .split(' ');
-      if (index == segments.length - 1) return type == expectedType;
-      if (type != 'tree') return false;
-      tree = object;
-    }
-    return false;
-  }
-
-  Future<String> _resolveRefWithFetch(
-    Directory repository,
-    WayfinderProfileSource source,
-    _Session session,
-  ) async {
-    final local = await _resolveRef(repository, source.ref, session);
-    if (local != null) return local;
-    session.fetch(
-      ProfileFetchKind.refresh,
-      source,
-      _gitLocation(source.git, session.projectRoot),
-    );
-    final result = await _git(session, [
-      'remote',
-      'update',
-      '--prune',
-      'origin',
-    ], workingDirectory: repository.path);
-    _checkGit(
-      result,
-      'refresh Profile source ${source.git} while finding ref ${source.ref}',
-    );
-    final fetched = await _resolveRef(repository, source.ref, session);
-    if (fetched != null) return fetched;
-    throw WayfinderProfileResolutionException(
-      'Profile ref ${source.ref} could not be resolved in ${source.git}.',
-    );
-  }
-
-  Future<String?> _resolveRef(
-    Directory repository,
-    String ref,
-    _Session session, {
-    bool borrowed = false,
-  }) async {
-    final candidates = _commitRef.hasMatch(ref)
-        ? <String>['$ref^{commit}']
-        : <String>['refs/heads/$ref^{commit}', 'refs/tags/$ref^{commit}'];
-    final matches = <String>[];
-    for (final candidate in candidates) {
-      final result = await _git(
-        session,
-        ['rev-parse', '--verify', candidate],
-        workingDirectory: repository.path,
-        borrowed: borrowed,
-      );
-      if (result.exitCode == 0) matches.add(result.text.trim());
-    }
-    if (matches.length == 1) return matches.single;
-    if (matches.length > 1) {
-      throw WayfinderProfileResolutionException(
-        'Profile ref $ref is ambiguous between a branch and a tag.',
-      );
-    }
-    return null;
-  }
-
-  Directory _repositoryCache(String git) => Directory(
-    p.join(
-      dataDirectory.path,
-      'profiles',
-      sha256.convert(utf8.encode(git)).toString(),
-    ),
-  );
-
   /// Where a plan keeps the package file of [path] at [commit]. A commit
   /// fixes the file, so one copy serves every source that reaches it.
   File _snapshotFile(String commit, String path) => File(
@@ -2431,18 +1998,6 @@ final class WayfinderProfileResolver {
       '${sha256.convert(utf8.encode('$commit\u0000$path'))}.json',
     ),
   );
-
-  static String _gitLocation(String git, String projectRoot) =>
-      WayfinderProfileSource.locationOf(git, projectRoot: projectRoot);
-
-  static final _commitRef = RegExp(r'^[0-9a-fA-F]{7,40}$');
-
-  static bool _plainRelativePath(String path) =>
-      !path.contains(r'\') &&
-      !RegExp(r'^[A-Za-z]:').hasMatch(path) &&
-      path
-          .split('/')
-          .every((segment) => !const {'', '.', '..'}.contains(segment));
 
   /// [locked]'s package from the file a plan kept, without Git.
   Future<ProfilePackage> _readCached(LockedPackage locked) async =>
@@ -2463,8 +2018,8 @@ final class WayfinderProfileResolver {
     LockedPackage locked,
     String skill,
     _Session session,
-  ) => _withSource(
-    locked.source,
+  ) => _mirrors.withSource(
+    GitSource.profile(locked.source),
     session,
     (repository, _, borrowed) =>
         _readSkillFiles(repository, locked, skill, session, borrowed: borrowed),
@@ -2482,7 +2037,7 @@ final class WayfinderProfileResolver {
     final tree = p.posix.join(locked.path, skill);
     final origin =
         'Profile ${locked.id} skill $tree at ${locked.git} (${locked.commit})';
-    final listing = await _git(
+    final listing = await _mirrors.git(
       session,
       ['ls-tree', '--full-tree', '-r', '-z', '${locked.commit}:$tree'],
       workingDirectory: repository.path,
@@ -2490,14 +2045,14 @@ final class WayfinderProfileResolver {
     );
     if (listing.exitCode != 0) {
       if (borrowed &&
-          await _borrowedPathHasType(
+          await _mirrors.borrowedPathHasType(
             repository,
             locked.commit,
             tree,
             'tree',
             session,
           )) {
-        throw const _BorrowedObjectUnavailable();
+        throw const BorrowedObjectUnavailable();
       }
       throw WayfinderProfileResolutionException('$origin is not a directory.');
     }
@@ -2507,7 +2062,7 @@ final class WayfinderProfileResolver {
       final tab = entry.indexOf('\t');
       final [mode, _, object] = entry.substring(0, tab).split(' ');
       final path = entry.substring(tab + 1);
-      if (!_plainRelativePath(path)) {
+      if (!SourceMirrors.plainRelativePath(path)) {
         throw WayfinderProfileResolutionException(
           '$origin holds ${jsonEncode(path)}, which is not a path inside the '
           'skill.',
@@ -2524,16 +2079,16 @@ final class WayfinderProfileResolver {
           'the installed directory.',
         );
       }
-      final blob = await _git(
+      final blob = await _mirrors.git(
         session,
         ['cat-file', 'blob', object],
         workingDirectory: repository.path,
         borrowed: borrowed,
       );
       if (borrowed && blob.exitCode != 0) {
-        throw const _BorrowedObjectUnavailable();
+        throw const BorrowedObjectUnavailable();
       }
-      _checkGit(blob, 'read $origin/$path');
+      SourceMirrors.check(blob, 'read $origin/$path');
       files.add((path: path, bytes: blob.stdout, executable: mode == '100755'));
     }
     final manifest = files.where((file) => file.path == 'SKILL.md').firstOrNull;
@@ -2581,7 +2136,7 @@ final class WayfinderProfileResolver {
     bool borrowed = false,
   }) async {
     final origin = _packageOrigin(source, commit);
-    final result = await _git(
+    final result = await _mirrors.git(
       session,
       ['show', '$commit:${source.path}/wayfinder-profile.json'],
       workingDirectory: repository.path,
@@ -2589,14 +2144,14 @@ final class WayfinderProfileResolver {
     );
     if (result.exitCode != 0) {
       if (borrowed &&
-          await _borrowedPathHasType(
+          await _mirrors.borrowedPathHasType(
             repository,
             commit,
             '${source.path}/wayfinder-profile.json',
             'blob',
             session,
           )) {
-        throw const _BorrowedObjectUnavailable();
+        throw const BorrowedObjectUnavailable();
       }
       throw WayfinderProfileResolutionException(
         '$origin has no package at ${source.path}/wayfinder-profile.json.',
@@ -2762,14 +2317,6 @@ final class WayfinderProfileResolver {
     } on Object {
       if (await temp.exists()) await temp.delete();
       rethrow;
-    }
-  }
-
-  void _checkGit(GitResult result, String action) {
-    if (result.exitCode != 0) {
-      throw WayfinderProfileResolutionException(
-        '$action failed (git exit ${result.exitCode}). Check the source and ref.',
-      );
     }
   }
 }
@@ -2965,101 +2512,53 @@ resolveSourcePackage(
     ref: ref ?? 'HEAD',
     path: path,
   );
-  final package = await resolver._withSource(requested, session, (
-    repository,
-    commit,
-    borrowed,
-  ) async {
-    final source = WayfinderProfileSource(
-      git: git,
-      ref: ref ?? commit,
-      path: path,
-    );
-    final origin = WayfinderProfileResolver._packageOrigin(source, commit);
-    final result = await resolver._git(
-      session,
-      ['show', '$commit:$path/wayfinder-profile.json'],
-      workingDirectory: repository.path,
-      borrowed: borrowed,
-    );
-    if (result.exitCode != 0) {
-      if (borrowed &&
-          await resolver._borrowedPathHasType(
-            repository,
-            commit,
-            '$path/wayfinder-profile.json',
-            'blob',
-            session,
-          )) {
-        throw const _BorrowedObjectUnavailable();
-      }
-      throw WayfinderProfileResolutionException(
-        '$origin has no package at $path/wayfinder-profile.json.',
+  final package = await resolver._mirrors.withSource(
+    GitSource.profile(requested),
+    session,
+    (repository, commit, borrowed) async {
+      final source = WayfinderProfileSource(
+        git: git,
+        ref: ref ?? commit,
+        path: path,
       );
-    }
-    return SourcePackage(
-      git: git,
-      ref: source.ref,
-      path: path,
-      commit: commit,
-      id:
-          _declaredId(result.stdout) ??
-          (await resolver._parsePackage(result.stdout, origin)).id,
-    );
-  }, defaultBranch: ref == null);
+      final origin = WayfinderProfileResolver._packageOrigin(source, commit);
+      final result = await resolver._mirrors.git(
+        session,
+        ['show', '$commit:$path/wayfinder-profile.json'],
+        workingDirectory: repository.path,
+        borrowed: borrowed,
+      );
+      if (result.exitCode != 0) {
+        if (borrowed &&
+            await resolver._mirrors.borrowedPathHasType(
+              repository,
+              commit,
+              '$path/wayfinder-profile.json',
+              'blob',
+              session,
+            )) {
+          throw const BorrowedObjectUnavailable();
+        }
+        throw WayfinderProfileResolutionException(
+          '$origin has no package at $path/wayfinder-profile.json.',
+        );
+      }
+      return SourcePackage(
+        git: git,
+        ref: source.ref,
+        path: path,
+        commit: commit,
+        id:
+            _declaredId(result.stdout) ??
+            (await resolver._parsePackage(result.stdout, origin)).id,
+      );
+    },
+    defaultBranch: ref == null,
+  );
   return (
     package: package,
     fetches: List<ProfileFetch>.unmodifiable(session.fetches),
   );
-}
-
-/// Points [mirror]'s HEAD at the default branch `origin` advertises now.
-Future<void> _pinMirrorHead(
-  WayfinderProfileResolver resolver,
-  _Session session,
-  Directory mirror,
-  String git,
-) async {
-  final listed = await resolver._git(session, [
-    'ls-remote',
-    '--symref',
-    'origin',
-    'HEAD',
-  ], workingDirectory: mirror.path);
-  resolver._checkGit(listed, 'read the default branch of Profile source $git');
-  final ref = _remoteHeadRef(listed.text);
-  if (ref == null) {
-    throw WayfinderProfileResolutionException(
-      'Profile source $git has no default branch to resolve. Name a ref.',
-    );
-  }
-  final pinned = await resolver._git(session, [
-    'symbolic-ref',
-    'HEAD',
-    ref,
-  ], workingDirectory: mirror.path);
-  resolver._checkGit(
-    pinned,
-    'record the default branch of Profile source $git',
-  );
-}
-
-/// `refs/heads/main` from `git ls-remote --symref`, or null when the remote
-/// advertises no symbolic branch HEAD.
-String? _remoteHeadRef(String text) {
-  for (final line in const LineSplitter().convert(text)) {
-    if (!line.startsWith('ref:')) continue;
-    final tab = line.indexOf('\t');
-    final ref = (tab == -1 ? line : line.substring(0, tab))
-        .substring('ref:'.length)
-        .trim();
-    if (ref.startsWith('refs/heads/') &&
-        !ref.contains('..') &&
-        !ref.endsWith('/')) {
-      return ref;
-    }
-  }
-  return null;
 }
 
 /// The `id` the package JSON [bytes] declare, or null when they declare
@@ -3157,7 +2656,7 @@ final class ProfileResolutionBusyException extends WayfinderException {
     : projectRoot = null,
       super(
         'resolution-busy',
-        'Another wayfinder process held the Profile source $source for '
+        'Another wayfinder process held the source $source for '
             '${waited.inSeconds} seconds. Retry when it finishes.',
       );
 
@@ -3171,72 +2670,31 @@ final class ProfileResolutionBusyException extends WayfinderException {
 /// it does not parse, and [error] set when it could not be read.
 typedef _LockRead = ({ProfileLock? lock, FileSystemException? error});
 
-/// A borrowed object disappeared or was never locally available. Only this
-/// failure permits retrying object reads in an existing managed mirror.
-final class _BorrowedObjectUnavailable implements Exception {
-  const _BorrowedObjectUnavailable();
-}
-
-final class _Session {
+final class _Session extends SourceSession {
   _Session({
-    required this.projectRoot,
+    required super.projectRoot,
     required this.upgrade,
     required this.previous,
-    required this.cancel,
-    this.offline = false,
-    this.allowFetch,
+    required super.cancel,
+    super.offline,
+    super.allowFetch,
     this.lockedOnly = false,
     this.pinned,
   });
 
-  final String projectRoot;
   final bool upgrade;
   final ProfileLock? previous;
-  final WayfinderCancellation? cancel;
 
   /// Resolve each source at the commit [previous] pins for it, and refuse
   /// a source it pins none for, so the lock stays as it is.
   final bool lockedOnly;
 
-  /// Refuse to reach the network: a cached mirror is read as it is, without
-  /// refreshing a branch or tag, and [fetch] throws `fetch-required`.
-  final bool offline;
-
-  /// Decides each fetch when not [offline]; null allows every one.
-  final ProfileFetchPolicy? allowFetch;
-
   /// A source a caller already resolved for this plan, read at its commit
   /// without resolving its ref again, so planning fetches it once.
   final SourcePackage? pinned;
 
-  bool get fetched => fetches.isNotEmpty;
-
-  /// Each clone or refresh, in order.
-  final fetches = <ProfileFetch>[];
-
   /// Each package file read, by cache path, with the SHA-256 of its bytes.
   final snapshots = <String, String>{};
-
-  /// Records a fetch of [source] that is about to run, or throws
-  /// [ProfileFetchRequiredException] when [offline] or [allowFetch] refuses
-  /// it.
-  void fetch(
-    ProfileFetchKind kind,
-    WayfinderProfileSource source,
-    String location, {
-    bool defaultBranch = false,
-  }) {
-    final fetch = ProfileFetch(
-      kind: kind,
-      git: source.git,
-      location: location,
-      ref: defaultBranch ? null : source.ref,
-    );
-    if (offline || !(allowFetch?.call(fetch) ?? true)) {
-      throw ProfileFetchRequiredException(fetch, offline: offline);
-    }
-    fetches.add(fetch);
-  }
 }
 
 /// The validation the CLI and MCP server share: [resolver]'s selection for

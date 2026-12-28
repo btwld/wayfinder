@@ -77,7 +77,7 @@ void main() {
           'written.',
       '… resolves outside the project through a symbolic link, so wayfinder '
           'did not install Profile skills there.',
-      'Another wayfinder process held the Profile source … for … seconds. '
+      'Another wayfinder process held the source … for … seconds. '
           'Retry when it finishes.',
       '… fails OKF, so adoption does not bind it. Repair what OKF validation '
           'reports and plan again.',

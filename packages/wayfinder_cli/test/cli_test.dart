@@ -103,7 +103,7 @@ void main() {
           const Duration(seconds: 120),
         ),
       ),
-      'Another wayfinder process held the Profile source '
+      'Another wayfinder process held the source '
       'https://example.test/p.git for 120 seconds. Retry when it finishes.',
     );
     expect(
