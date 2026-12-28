@@ -51,10 +51,14 @@ final class KnowledgeGraphHoverCard extends StatelessWidget {
               borderRadius: BorderRadius.all(theme.smallRadius),
             ),
             padding: const EdgeInsets.all(12),
-            child: switch (hover.node) {
-              final index? => _node(theme, small, scene.nodes[index]),
-              null => _link(small, scene.links[hover.link!]),
-            },
+            // In a view too short for all of it, the card cuts its end off.
+            child: SingleChildScrollView(
+              physics: const NeverScrollableScrollPhysics(),
+              child: switch (hover.node) {
+                final index? => _node(theme, small, scene.nodes[index]),
+                null => _link(small, scene.links[hover.link!]),
+              },
+            ),
           ),
         ),
       ),

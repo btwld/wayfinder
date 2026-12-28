@@ -70,6 +70,7 @@ Future<void> _pump(
   String? activeId = 'A',
   String? openId = 'A',
   bool showLegend = false,
+  KnowledgeSeverity? attention,
   int Function(KnowledgeGraphSceneNode node)? brokenLinksOf,
   Widget Function(BuildContext, KnowledgeGraphCanvasState)? controls,
 }) async {
@@ -88,7 +89,7 @@ Future<void> _pump(
               activeId: activeId,
               openId: openId,
               showLegend: showLegend,
-              attentionOf: (_) => null,
+              attentionOf: (_) => attention,
               brokenLinksOf: brokenLinksOf,
               controlsBuilder: controls,
               onSelect: (_) {},
@@ -280,6 +281,17 @@ void main() {
       await _colorAt(tester, at(tester, 'D') + Offset(corner, -corner)),
       _error,
     );
+    // A warning of the host does not hide them.
+    await _pump(
+      tester,
+      _square(),
+      attention: KnowledgeSeverity.warning,
+      brokenLinksOf: (node) => node.id == 'D' ? 2 : 0,
+    );
+    expect(
+      await _colorAt(tester, at(tester, 'D') + Offset(corner, -corner)),
+      _error,
+    );
     final mouse = await _mouse(tester);
     await mouse.moveTo(at(tester, 'D'));
     await tester.pumpAndSettle();
@@ -302,17 +314,21 @@ void main() {
     expect(find.text('C links to D · in the text'), findsOneWidget);
     expect(find.text('D links to C · related'), findsOneWidget);
 
-    await tester.binding.setSurfaceSize(const Size(150, 400));
     addTearDown(() => tester.binding.setSurfaceSize(null));
-    await tester.pumpAndSettle();
-    await mouse.moveTo(Offset.zero);
-    await mouse.moveTo(between(tester, 'C', 'D'));
-    await tester.pumpAndSettle();
-    final view = tester.getRect(find.byType(KnowledgeGraphCanvas));
-    final card = tester.getRect(_card);
-    expect(card.left, greaterThanOrEqualTo(view.left + 8));
-    expect(card.right, lessThanOrEqualTo(view.right - 8));
-    expect(tester.takeException(), isNull);
+    // A narrow view, and one too short for the whole card.
+    for (final size in const [Size(150, 400), Size(150, 100)]) {
+      await tester.binding.setSurfaceSize(size);
+      await tester.pumpAndSettle();
+      await mouse.moveTo(Offset.zero);
+      await mouse.moveTo(between(tester, 'C', 'D'));
+      await tester.pumpAndSettle();
+      final view = tester.getRect(find.byType(KnowledgeGraphCanvas));
+      expect(
+        view.deflate(8).expandToInclude(tester.getRect(_card)),
+        view.deflate(8),
+      );
+      expect(tester.takeException(), isNull);
+    }
   });
 
   testWidgets('a new layout takes the shape of the view once', (tester) async {

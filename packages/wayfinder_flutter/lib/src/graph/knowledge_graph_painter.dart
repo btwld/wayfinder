@@ -478,8 +478,9 @@ final class KnowledgeGraphPainter extends CustomPainter {
               : theme.mutedForeground,
       );
     }
-    final severity =
-        attention[i] ?? (brokenLinks[i] > 0 ? KnowledgeSeverity.error : null);
+    final severity = brokenLinks[i] > 0
+        ? KnowledgeSeverity.error
+        : attention[i];
     if (severity != null) {
       final corner = r * math.sqrt1_2 + 1.5;
       final mark = at + Offset(corner, -corner);
