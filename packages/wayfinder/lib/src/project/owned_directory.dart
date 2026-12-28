@@ -1,5 +1,6 @@
 import 'dart:convert';
 import 'dart:io';
+import 'dart:math' show Random;
 import 'dart:typed_data';
 
 import 'package:path/path.dart' as p;
@@ -174,5 +175,26 @@ Future<({Uint8List bytes, bool more})> readFilePrefix(
     return (bytes: bytes, more: bytes.length > limit);
   } finally {
     await handle.close();
+  }
+}
+
+/// Replaces [file] with [bytes] through a temporary file beside it, so a
+/// failed write leaves it as it was.
+Future<void> replaceFile(
+  File file,
+  List<int> bytes, {
+  Future<void> Function()? beforeRename,
+}) async {
+  // Writers in the same process can start in the same clock tick.
+  final suffix = Random.secure().nextInt(1 << 32);
+  final temp = File('${file.path}.tmp-$pid-$suffix');
+  await temp.create(exclusive: true);
+  try {
+    await temp.writeAsBytes(bytes, flush: true);
+    await beforeRename?.call();
+    await temp.rename(file.path);
+  } on Object {
+    if (await temp.exists()) await temp.delete();
+    rethrow;
   }
 }

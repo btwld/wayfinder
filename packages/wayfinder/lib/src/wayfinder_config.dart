@@ -300,7 +300,7 @@ final class WayfinderProjectConfig {
         );
       }
     }
-    _rejectNestedPaths(paths);
+    _rejectNestedPaths(paths, 'Configured bundle paths');
     final knowledgeSources = {
       for (final MapEntry(:key, :value)
           in (json['knowledge_sources'] as Map<String, Object?>? ?? const {})
@@ -503,7 +503,7 @@ final class WayfinderProjectConfig {
         '$field must name a directory inside the repository.',
       );
     }
-    _rejectNestedPaths(bundles.toSet());
+    _rejectNestedPaths(bundles.toSet(), 'The paths of $field');
     return WayfinderKnowledgeSource(
       git: git,
       ref: json['ref']! as String,
@@ -859,12 +859,10 @@ final class BundleBindingException implements Exception {
   String toString() => diagnostic.message;
 }
 
-void _rejectNestedPaths(Set<String> paths) {
+void _rejectNestedPaths(Set<String> paths, String subject) {
   for (final path in paths) {
     if (paths.any((other) => other != path && p.posix.isWithin(other, path))) {
-      throw WayfinderConfigException(
-        'Configured bundle paths must not be nested.',
-      );
+      throw WayfinderConfigException('$subject must not be nested.');
     }
   }
 }

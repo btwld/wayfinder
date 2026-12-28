@@ -79,6 +79,13 @@ export 'src/project/graph.dart'
         wayfinderLinkFields;
 export 'src/project/graph_input.dart' show wayfinderGraphInput;
 export 'src/project/knowledge/local_loader.dart' show LocalKnowledgeProject;
+export 'src/project/knowledge_copy.dart' show KnowledgeSourceStatus;
+export 'src/project/knowledge_sources.dart'
+    show
+        KnowledgeChanges,
+        KnowledgeRepository,
+        KnowledgeUpdate,
+        WayfinderKnowledgeSources;
 export 'src/project/metadata_filter.dart' show KnowledgeMetadataFilter;
 export 'src/project/profile_cache.dart'
     show

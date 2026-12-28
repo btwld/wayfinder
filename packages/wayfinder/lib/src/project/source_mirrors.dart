@@ -1,6 +1,7 @@
 import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
+import 'dart:typed_data';
 
 import 'package:crypto/crypto.dart';
 import 'package:path/path.dart' as p;
@@ -84,6 +85,10 @@ base class SourceSession {
   }
 }
 
+/// A regular file of a Git tree: its path under the listed directory, the
+/// blob that holds its bytes, and their number.
+typedef GitTreeFile = ({String path, String object, int size, bool executable});
+
 /// The bare mirrors under a data directory's `profiles/`, one per Git
 /// location, which Profile sources and knowledge sources share.
 final class SourceMirrors {
@@ -121,7 +126,7 @@ final class SourceMirrors {
           ? await _headCommit(borrowed, source, session, borrowed: true)
           : await _resolveRef(borrowed, source, session, borrowed: true);
       if (at != null &&
-          await _hasCommit(borrowed, at, session, borrowed: true)) {
+          await hasCommit(borrowed, at, session, borrowed: true)) {
         try {
           return await action(borrowed, at, true);
         } on BorrowedObjectUnavailable {
@@ -138,7 +143,7 @@ final class SourceMirrors {
               ? await _headCommit(mirror, source, session, borrowed: true)
               : await _resolveRef(mirror, source, session, borrowed: true);
           if (at != null &&
-              await _hasCommit(mirror, at!, session, borrowed: true)) {
+              await hasCommit(mirror, at!, session, borrowed: true)) {
             try {
               return await action(mirror, at!, true);
             } on BorrowedObjectUnavailable {
@@ -371,7 +376,7 @@ final class SourceMirrors {
     if (commit == null) {
       return _resolveRefWithFetch(root, source, session);
     }
-    if (!await _hasCommit(root, commit, session)) {
+    if (!await hasCommit(root, commit, session)) {
       session.fetch(ProfileFetchKind.refresh, source, location);
       final result = await git(session, [
         'remote',
@@ -384,7 +389,7 @@ final class SourceMirrors {
         'refresh ${source.noun} source ${source.git} while finding locked commit '
         '$commit',
       );
-      if (!await _hasCommit(root, commit, session)) {
+      if (!await hasCommit(root, commit, session)) {
         throw WayfinderProfileResolutionException(
           'Locked commit $commit of ${source.git} is unavailable even '
           'after refreshing the source.',
@@ -454,7 +459,8 @@ final class SourceMirrors {
     );
   }
 
-  Future<bool> _hasCommit(
+  /// Whether [repository] holds [commit].
+  Future<bool> hasCommit(
     Directory repository,
     String commit,
     SourceSession session, {
@@ -468,17 +474,19 @@ final class SourceMirrors {
       )).exitCode ==
       0;
 
+  /// Whether [path] at [commit] is a `blob` or a `tree`, [expectedType].
   /// Distinguishes an absent or wrong-kind path from unavailable objects after
   /// a borrowed read fails. Walk parent trees: an entry records a child's type
   /// even when that child's object is missing. A missing parent tree, however,
   /// prevents deciding whether the requested path exists and needs recovery.
-  Future<bool> borrowedPathHasType(
+  Future<bool> pathHasType(
     Directory repository,
     String commit,
     String path,
     String expectedType,
-    SourceSession session,
-  ) async {
+    SourceSession session, {
+    required bool borrowed,
+  }) async {
     final segments = p.posix.split(p.posix.normalize(path));
     var tree = '$commit^{tree}';
     for (var index = 0; index < segments.length; index++) {
@@ -486,9 +494,12 @@ final class SourceMirrors {
         session,
         ['ls-tree', '--full-tree', '-z', tree],
         workingDirectory: repository.path,
-        borrowed: true,
+        borrowed: borrowed,
       );
-      if (listing.exitCode != 0) throw const BorrowedObjectUnavailable();
+      if (borrowed && listing.exitCode != 0) {
+        throw const BorrowedObjectUnavailable();
+      }
+      check(listing, 'read the files of $commit');
       final entry = listing.text.split('\x00').where((entry) {
         final tab = entry.indexOf('\t');
         return tab >= 0 && entry.substring(tab + 1) == segments[index];
@@ -503,6 +514,146 @@ final class SourceMirrors {
     }
     return false;
   }
+
+  /// Every file under the directory [path] of [repository] at [commit].
+  /// [origin] and [container] name that directory in a failure. Only regular
+  /// files at plain relative paths are listed, because Wayfinder installs
+  /// them: a symlink or submodule could point outside the directory, and
+  /// Git stores tree entry names such as `..` or `.git` verbatim, so a
+  /// crafted tree could name a path outside it or a repository inside it.
+  Future<List<GitTreeFile>> listFiles(
+    Directory repository,
+    String commit,
+    String path,
+    SourceSession session, {
+    required bool borrowed,
+    required String origin,
+    required String container,
+  }) async {
+    final listing = await git(
+      session,
+      ['ls-tree', '--full-tree', '-r', '-l', '-z', '$commit:$path'],
+      workingDirectory: repository.path,
+      borrowed: borrowed,
+    );
+    if (listing.exitCode != 0) {
+      if (borrowed &&
+          await pathHasType(
+            repository,
+            commit,
+            path,
+            'tree',
+            session,
+            borrowed: true,
+          )) {
+        throw const BorrowedObjectUnavailable();
+      }
+      throw WayfinderProfileResolutionException('$origin is not a directory.');
+    }
+    final files = <GitTreeFile>[];
+    for (final entry in listing.text.split('\x00')) {
+      if (entry.isEmpty) continue;
+      final tab = entry.indexOf('\t');
+      final [mode, _, object, size] = entry
+          .substring(0, tab)
+          .split(RegExp(' +'));
+      final file = entry.substring(tab + 1);
+      if (!_staysInside(file)) {
+        throw WayfinderProfileResolutionException(
+          '$origin holds ${jsonEncode(file)}, which is not a path inside the '
+          '$container.',
+        );
+      }
+      if (mode != '100644' && mode != '100755') {
+        throw WayfinderProfileResolutionException(
+          '$origin holds $file, which is not a regular file.',
+        );
+      }
+      final bytes = int.tryParse(size);
+      if (bytes == null) {
+        // Git lists a blob it does not hold without a size.
+        if (borrowed) throw const BorrowedObjectUnavailable();
+        throw WayfinderProfileResolutionException(
+          '$origin holds $file, whose content is missing.',
+        );
+      }
+      files.add((
+        path: file,
+        object: object,
+        size: bytes,
+        executable: mode == '100755',
+      ));
+    }
+    return files;
+  }
+
+  /// The bytes of each of [files], in order. [origin] names them in a
+  /// failure.
+  ///
+  /// `git show` prints several blobs one after the other, so a few commands
+  /// read thousands of files. The listed sizes split its output, and each
+  /// part must have the hash that names its blob.
+  Future<List<Uint8List>> readFiles(
+    Directory repository,
+    List<GitTreeFile> files,
+    SourceSession session, {
+    required bool borrowed,
+    required String origin,
+  }) async {
+    final read = <Uint8List>[];
+    while (read.length < files.length) {
+      final batch = <GitTreeFile>[];
+      var size = 0;
+      for (final file in files.skip(read.length).take(_batchFiles)) {
+        if (batch.isNotEmpty && size + file.size > _batchBytes) break;
+        batch.add(file);
+        size += file.size;
+      }
+      final shown = await git(
+        session,
+        ['show', for (final file in batch) file.object],
+        workingDirectory: repository.path,
+        borrowed: borrowed,
+      );
+      if (borrowed && shown.exitCode != 0) {
+        throw const BorrowedObjectUnavailable();
+      }
+      check(shown, 'read $origin');
+      final output = Uint8List.fromList(shown.stdout);
+      var start = 0;
+      for (final file in batch) {
+        final end = start + file.size;
+        if (end > output.length ||
+            _blobHash(Uint8List.sublistView(output, start, end)) !=
+                file.object) {
+          throw WayfinderProfileResolutionException(
+            '$origin holds ${file.path}, which Git did not return as listed.',
+          );
+        }
+        read.add(Uint8List.sublistView(output, start, end));
+        start = end;
+      }
+    }
+    return read;
+  }
+
+  static const _batchFiles = 256;
+  static const _batchBytes = 16 * 1024 * 1024;
+
+  static String _blobHash(Uint8List bytes) => sha1.convert([
+    ...ascii.encode('blob ${bytes.length}\x00'),
+    ...bytes,
+  ]).toString();
+
+  static bool _staysInside(String path) =>
+      !path.contains(r'\') &&
+      !RegExp(r'^[A-Za-z]:').hasMatch(path) &&
+      path
+          .split('/')
+          .every(
+            (segment) =>
+                !const {'', '.', '..', '.git'}.contains(segment.toLowerCase()),
+          );
 
   Future<String> _resolveRefWithFetch(
     Directory repository,
@@ -572,14 +723,6 @@ final class SourceMirrors {
   );
 
   static final _commitRef = RegExp(r'^[0-9a-fA-F]{7,40}$');
-
-  /// Whether [path], as a Git tree spells it, stays inside its directory.
-  static bool plainRelativePath(String path) =>
-      !path.contains(r'\') &&
-      !RegExp(r'^[A-Za-z]:').hasMatch(path) &&
-      path
-          .split('/')
-          .every((segment) => !const {'', '.', '..'}.contains(segment));
 
   static void check(GitResult result, String action) {
     if (result.exitCode != 0) {

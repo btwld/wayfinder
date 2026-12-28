@@ -593,7 +593,8 @@ class WayfinderCli {
               : result.reused
               ? 'already current'
               : 'resolved';
-          _out('Profile sources $state for ${_safe(result.projectRoot)}.');
+          final sources = result.packages.isEmpty ? 'Knowledge' : 'Profile';
+          _out('$sources sources $state for ${_safe(result.projectRoot)}.');
           _out('Lock: ${_safe(result.lockPath)}');
           for (final skill in result.skills) {
             _out(
@@ -604,8 +605,22 @@ class WayfinderCli {
           for (final directory in result.removedSkills) {
             _out('Removed skill $directory');
           }
+          for (final source in result.knowledgeSources) {
+            if (source.problem != null) continue;
+            _out(
+              '${source.written ? 'Copied' : 'Current'} knowledge source '
+              '${source.id} → ${_safe(source.bundles.join(', '))}',
+            );
+          }
+          for (final directory in result.removedKnowledge) {
+            _out('Removed knowledge copy $directory');
+          }
         }
-        return 0;
+        final problems = knowledgeSourceProblems(result.knowledgeSources);
+        for (final message in problems) {
+          _err('wayfinder: ${_safe(message)}');
+        }
+        return problems.isEmpty ? 0 : 2;
       }
       if (name == 'skills') {
         final action = command.command;
@@ -768,11 +783,7 @@ class WayfinderCli {
             'Background indexing requires an explicit bundle path.',
           );
         }
-        final bundles = (await WayfinderProject.discover(
-          _workingDirectory,
-          bundleName: command.option('bundle'),
-          searchAncestors: true,
-        )).bundles;
+        final bundles = await _projectBundles(command.option('bundle'));
         final results = <Map<String, Object?>>[];
         final knowledge = _knowledge();
         await verifyModelOverride();
@@ -1071,10 +1082,9 @@ class WayfinderCli {
     final filter = KnowledgeMetadataFilter(
       statuses: command.multiOption('status').toSet(),
     );
-    final bundles = await discoverWayfinderQueryBundles(
-      _workingDirectory,
-      explicitPath: args.length == 2 ? args.first : null,
-      bundleName: command.option('bundle'),
+    final bundles = await _queryBundles(
+      args.length == 2 ? args.first : null,
+      command.option('bundle'),
     );
     final result = await lookupWayfinderLiteral(
       bundles,
@@ -1149,10 +1159,9 @@ class WayfinderCli {
         ],
       if (command.wasParsed('group-by')) 'group_by': command.option('group-by'),
     };
-    final bundles = await discoverWayfinderQueryBundles(
-      _workingDirectory,
-      explicitPath: command.rest.firstOrNull,
-      bundleName: command.option('bundle'),
+    final bundles = await _queryBundles(
+      command.rest.firstOrNull,
+      command.option('bundle'),
     );
     final saved = command.option('saved');
     final selected = saved != null
@@ -1248,11 +1257,7 @@ class WayfinderCli {
     final limit = input['limit']! as int;
     final json = command.option('output') == 'json';
     if (!explicit) {
-      final bundles = (await WayfinderProject.discover(
-        _workingDirectory,
-        bundleName: command.option('bundle'),
-        searchAncestors: true,
-      )).bundles;
+      final bundles = await _projectBundles(command.option('bundle'));
       final result = await _knowledge().search(
         bundles,
         query,
@@ -1286,6 +1291,33 @@ class WayfinderCli {
     }
     return 0;
   }
+
+  /// The project's bundles, or the one named [bundleName]. Warns about each
+  /// knowledge source whose bundles are missing from them.
+  Future<List<ProjectBundle>> _projectBundles(String? bundleName) async {
+    final project = await WayfinderProject.discover(
+      _workingDirectory,
+      bundleName: bundleName,
+      searchAncestors: true,
+    );
+    if (bundleName == null) {
+      for (final message in knowledgeSourceProblems(project.knowledgeSources)) {
+        _err('Warning: ${_safe(message)}');
+      }
+    }
+    return project.bundles;
+  }
+
+  Future<List<ProjectBundle>> _queryBundles(
+    String? explicitPath,
+    String? bundleName,
+  ) async => explicitPath == null
+      ? _projectBundles(bundleName)
+      : discoverWayfinderQueryBundles(
+          _workingDirectory,
+          explicitPath: explicitPath,
+          bundleName: bundleName,
+        );
 
   /// Inspect an explicit bundle or the caller's configured project after
   /// switching runtimes. Uses the same status and Profile inspection paths

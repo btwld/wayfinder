@@ -5,23 +5,41 @@ import 'package:path/path.dart' as p;
 import '../wayfinder_config.dart';
 import 'bundle_roots.dart';
 import 'exception.dart';
+import 'knowledge_copy.dart';
+import 'knowledge_sources.dart';
 
 /// A configured bundle: its folder [name], its project-relative [path], which
-/// prefixes citations, and its canonical [root].
+/// prefixes citations, and its canonical [root]. The name of a bundle that
+/// belongs to a knowledge [source] starts with the source's id, as in
+/// `handbook/product`, so it never takes the name of an own bundle.
 final class ProjectBundle {
-  const ProjectBundle(this.name, this.path, this.root);
+  const ProjectBundle(this.name, this.path, this.root, {this.source});
 
   final String name;
   final String path;
   final String root;
 
-  Map<String, String> toJson() => {'name': name, 'path': path};
+  /// The knowledge source whose copy holds the bundle; null for a bundle of
+  /// the project's own.
+  final KnowledgeSourceId? source;
+
+  Map<String, String> toJson() => {
+    'name': name,
+    'path': path,
+    'source': ?source?.value,
+  };
 }
 
 /// A project and the bundles it configures. Discovery reads existing
-/// Profile application paths; it never fetches Profile sources.
+/// Profile application paths and the copies of knowledge sources; it never
+/// fetches either.
 final class WayfinderProject {
-  const WayfinderProject._(this.root, this.config, this.bundles);
+  const WayfinderProject._(
+    this.root,
+    this.config,
+    this.bundles,
+    this.knowledgeSources,
+  );
 
   /// The canonical directory holding `wayfinder.json`, or, when there is
   /// none, the one holding the conventional `knowledge/` directory.
@@ -30,8 +48,20 @@ final class WayfinderProject {
   /// The project's `wayfinder.json`; null for a project without one.
   final File? config;
 
-  /// In path order, one per canonical root.
+  /// Every bundle the project reads, in path order, one per canonical root:
+  /// its own and those of each knowledge source whose copy is current.
   final List<ProjectBundle> bundles;
+
+  /// Where each knowledge source stands, in id order. One with a problem
+  /// has no bundle in [bundles] and says why.
+  final List<KnowledgeSourceStatus> knowledgeSources;
+
+  /// The [bundles] that belong to the project. Its Profiles apply to these
+  /// only: the repository of a knowledge source validates its own.
+  List<ProjectBundle> get ownBundles => [
+    for (final bundle in bundles)
+      if (bundle.source == null) bundle,
+  ];
 
   /// Finds a project's bundles from [from].
   ///
@@ -47,6 +77,9 @@ final class WayfinderProject {
   /// directory beside it when it names no Profile. Without one, the nearest
   /// `knowledge/` directory below the Git repository boundary is the
   /// project's one bundle.
+  ///
+  /// Either way, the bundles of the project's knowledge sources come from
+  /// their copies, and [knowledgeSources] says which copies are missing.
   ///
   /// [bundleName] keeps only the bundle whose folder has that name. A
   /// [from] that does not exist or cannot be read is `bundles-missing`.
@@ -71,39 +104,64 @@ final class WayfinderProject {
             'cannot be read (${error.osError?.message ?? error.message}).',
       );
     }
-    final (directory, config, paths) = searchAncestors
+    final (directory, config, own) = searchAncestors
         ? await _nearest(start)
         : await _atRoot(start);
-    paths.sort();
-    final selected = paths
-        .where((path) => bundleName == null || p.basename(path) == bundleName)
+    final sources = config == null
+        ? const <KnowledgeSourceStatus>[]
+        : await WayfinderKnowledgeSources.status(directory.path);
+    final found = [
+      for (final path in own)
+        (name: p.basename(path), path: path, source: null),
+      for (final source in sources)
+        for (final path in source.bundles)
+          (
+            name: '${source.id}/${p.basename(path)}',
+            path: path,
+            source: source.id,
+          ),
+    ]..sort((left, right) => left.path.compareTo(right.path));
+    if (found.isEmpty) {
+      throw WayfinderException(
+        'bundles-missing',
+        [
+          'No project bundles found in ${directory.path}: its wayfinder.json '
+              'names no Profile and there is no knowledge/ directory.',
+          for (final source in sources) source.problem!.message,
+        ].join(' '),
+      );
+    }
+    final selected = found
+        .where((bundle) => bundleName == null || bundle.name == bundleName)
         .toList();
     if (selected.isEmpty) {
       throw WayfinderException(
         'bundle-unknown',
         'Unknown bundle "$bundleName". Available: '
-            '${paths.map(p.basename).join(', ')}.',
+            '${found.map((bundle) => bundle.name).join(', ')}.',
       );
     }
     if (bundleName != null && selected.length > 1) {
       throw WayfinderException(
         'bundle-ambiguous',
-        'Bundle name "$bundleName" is ambiguous: ${selected.join(', ')}. '
+        'Bundle name "$bundleName" is ambiguous: '
+            '${selected.map((bundle) => bundle.path).join(', ')}. '
             'Pass an explicit bundle path.',
       );
     }
     final roots = await resolveConfiguredBundleRoots(
       directory.path,
-      paths,
-      selected: selected,
+      found.map((bundle) => bundle.path),
+      selected: selected.map((bundle) => bundle.path),
     );
     return WayfinderProject._(
       directory.path,
       config,
       List.unmodifiable([
-        for (final path in selected)
-          ProjectBundle(p.basename(path), path, roots[path]!),
+        for (final (:name, :path, :source) in selected)
+          ProjectBundle(name, path, roots[path]!, source: source),
       ]),
+      List.unmodifiable(sources),
     );
   }
 
@@ -175,14 +233,8 @@ final class WayfinderProject {
       );
     }
     if (paths.isNotEmpty) return paths;
-    if (await Directory(p.join(config.parent.path, 'knowledge')).exists()) {
-      return ['knowledge'];
-    }
-    throw WayfinderException(
-      'bundles-missing',
-      'No project bundles found in ${config.parent.path}: its wayfinder.json '
-          'names no Profile and there is no knowledge/ directory.',
-    );
+    final conventional = Directory(p.join(config.parent.path, 'knowledge'));
+    return [if (await conventional.exists()) 'knowledge'];
   }
 }
 

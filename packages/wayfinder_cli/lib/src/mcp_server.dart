@@ -74,21 +74,24 @@ class WayfinderMcpServer {
             root,
           );
     final project = Directory(canonical);
+    Future<WayfinderProject> discover() =>
+        WayfinderProject.discover(project, searchAncestors: true);
     final scopeInstructions = root == null
-        ? 'Tools operate on all configured project bundles; search ranks them '
-              'together with one global limit. Query returns top-level rows or '
-              'groups. Validate, index and graph return per-bundle reports.'
+        ? 'Tools operate on all configured project bundles, including the '
+              'local copies of knowledge sources, except validate, which '
+              'covers only its own bundles. A result names each knowledge '
+              'source it could not read. Search ranks bundles together with '
+              'one global limit. Query returns top-level rows or groups. '
+              'Validate, index and graph return per-bundle reports.'
         : 'Tools operate on the bundle selected at startup.';
     Future<Map<String, Object?>> forBundles(
-      Future<Map<String, Object?>> Function(ProjectBundle) action,
-    ) async {
+      Future<Map<String, Object?>> Function(ProjectBundle) action, {
+      bool ownOnly = false,
+    }) async {
       if (rootBundle != null) return action(rootBundle);
-      final bundles = (await WayfinderProject.discover(
-        project,
-        searchAncestors: true,
-      )).bundles;
+      final found = await discover();
       final reports = <Map<String, Object?>>[];
-      for (final bundle in bundles) {
+      for (final bundle in ownOnly ? found.ownBundles : found.bundles) {
         try {
           reports.add({
             'name': bundle.name,
@@ -102,7 +105,7 @@ class WayfinderMcpServer {
           );
         }
       }
-      return {'bundles': reports};
+      return {'bundles': reports, if (!ownOnly) ..._unread(found)};
     }
 
     final server = McpServer(
@@ -168,7 +171,7 @@ class WayfinderMcpServer {
             ),
           );
           return {...result.toJson(), 'exit_code': result.exitCode};
-        }),
+        }, ownOnly: true),
       ),
     );
     server.registerAckTool(
@@ -232,19 +235,19 @@ class WayfinderMcpServer {
         final coverage = arguments['includeCoverage'] == true;
         final cancel = _cancellation(extra.signal);
         if (rootBundle == null) {
-          final bundles = (await WayfinderProject.discover(
-            project,
-            searchAncestors: true,
-          )).bundles;
+          final found = await discover();
           final result = await _knowledge.search(
-            bundles,
+            found.bundles,
             query,
             filters: filters,
             limit: limit,
             stale: StaleIndexPolicy.serveWhileRefreshing,
             cancel: cancel,
           );
-          final text = result.toMarkdown();
+          final text = [
+            result.toMarkdown(),
+            ...knowledgeSourceProblems(found.knowledgeSources),
+          ].join('\n\n');
           return coverage
               ? _withCoverage(text, result.bundles, result.freshness)
               : text;
@@ -278,25 +281,22 @@ class WayfinderMcpServer {
             'Supply exactly one query or saved ID.',
           );
         }
-        final bundles = rootBundle == null
-            ? (await WayfinderProject.discover(
-                project,
-                searchAncestors: true,
-              )).bundles
-            : [rootBundle];
+        final found = rootBundle == null ? await discover() : null;
+        final bundles = found?.bundles ?? [rootBundle!];
         final saved = arguments['saved'];
         final query = saved is String
             ? await loadWayfinderSavedQuery(_workingDirectory, bundles, saved)
             : WayfinderQuery.fromJson(
                 arguments['query']! as Map<String, Object?>,
               );
-        return (await queryWayfinderBundles(
+        final result = await queryWayfinderBundles(
           bundles,
           query,
           offset: arguments['offset']! as int,
           limit: arguments['limit']! as int,
           cancel: _cancellation(extra.signal),
-        )).toJson();
+        );
+        return {...result.toJson(), if (found != null) ..._unread(found)};
       }),
     );
     server.registerAckTool(
@@ -478,6 +478,14 @@ final class _IndexProgress {
     );
   }
 }
+
+/// Names the knowledge sources a project-wide result leaves out; empty when
+/// there are none.
+Map<String, Object?> _unread(WayfinderProject project) =>
+    switch (knowledgeSourceProblems(project.knowledgeSources)) {
+      [] => const {},
+      final messages => {'unread_sources': messages},
+    };
 
 /// Coverage describes the saved generation, including during a refresh.
 /// Keep notices short, without listing excluded assets or absolute paths.

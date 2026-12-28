@@ -12,8 +12,9 @@ final _handbook = KnowledgeSourceId.parse('handbook');
 final _bitwild = ProfileId.parse('bitwild-profile');
 final _commit = 'a' * 40;
 
+/// A repository that does not exist, so no copy of it can be written.
 const _source = WayfinderKnowledgeSource(
-  git: 'https://example.test/handbook.git',
+  git: '../handbook.git',
   ref: 'main',
   bundles: ['bundles/team'],
 );
@@ -145,11 +146,12 @@ void main() {
     );
 
     test(
-      'a source the lock pins keeps its commit while Profiles move',
+      'a source that cannot be fetched keeps its commit while Profiles move',
       () async {
         await addLockedSource();
         final pinned = await lock.readAsString();
-        expect((await resolver.resolve(project.path)).reused, isTrue);
+        final result = await resolver.resolve(project.path);
+        expect(result.knowledgeSources.single.problem, isNotNull);
         expect(await lock.readAsString(), pinned);
 
         final before = (await readLock()).packages[_bitwild]!.commit;
@@ -170,22 +172,6 @@ void main() {
       await edit((editor) => editor.removeKnowledgeSource(_handbook));
       await resolver.resolve(project.path);
       expect(await lock.readAsString(), without);
-    });
-
-    test('a source no lock pins is refused, and nothing is written', () async {
-      final before = await lock.readAsString();
-      await edit((editor) => editor.setKnowledgeSource(_handbook, _source));
-      await expectLater(
-        resolver.resolve(project.path),
-        throwsA(
-          isA<WayfinderException>().having(
-            (error) => error.code,
-            'code',
-            'knowledge-source-unlocked',
-          ),
-        ),
-      );
-      expect(await lock.readAsString(), before);
     });
 
     test('a project with only sources resolves with no Profile', () async {
@@ -238,10 +224,18 @@ void main() {
         ),
         (editor) => editor.setKnowledgeSource(
           _handbook,
-          const WayfinderKnowledgeSource(
-            git: 'https://example.test/handbook.git',
+          WayfinderKnowledgeSource(
+            git: _source.git,
             ref: 'v2',
-            bundles: ['bundles/team'],
+            bundles: _source.bundles,
+          ),
+        ),
+        (editor) => editor.setKnowledgeSource(
+          _handbook,
+          WayfinderKnowledgeSource(
+            git: '../moved.git',
+            ref: _source.ref,
+            bundles: _source.bundles,
           ),
         ),
         (editor) => editor.removeKnowledgeSource(_handbook),
