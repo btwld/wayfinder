@@ -273,6 +273,66 @@ void main() {
       );
     });
 
+    test('rewrites the copy when the bundles changed', () async {
+      await sources.put(
+        project.path,
+        _handbook,
+        source(repository, bundles: ['bundles/sales', 'bundles/team']),
+      );
+      await configure(
+        (editor) => editor.setKnowledgeSource(_handbook, source(repository)),
+      );
+      final [stale] = await WayfinderKnowledgeSources.status(project.path);
+      expect(stale.problem, failure('knowledge-copy-stale'));
+      expect((await sources.get(project.path)).single.written, isTrue);
+      expect(await copied('bundles/sales/index.md').exists(), isFalse);
+    });
+
+    test('refuses content that is not what its commit names', () async {
+      final altered = WayfinderKnowledgeSources(
+        WayfinderProfileResolver(
+          dataDirectory: data,
+          git: (arguments, {workingDirectory, cancel}) async {
+            final result = await runGit(
+              arguments,
+              workingDirectory: workingDirectory,
+              cancel: cancel,
+            );
+            return arguments.contains('show')
+                ? GitResult(result.exitCode, [
+                    result.stdout.first ^ 1,
+                    ...result.stdout.skip(1),
+                  ], result.stderr)
+                : result;
+          },
+        ),
+      );
+      await expectLater(
+        altered.put(project.path, _handbook, source(repository)),
+        throwsA(failure('knowledge-source-unresolved', contains('as listed'))),
+      );
+      expect(await snapshot(), isEmpty);
+    });
+
+    test('deletes what a stopped write left', () async {
+      await sources.put(project.path, _handbook, source(repository));
+      final before = await snapshot();
+      final marker = await copied('.wayfinder-knowledge').readAsString();
+      for (final name in ['.handbook.staged-1-2', '.handbook.old-1-2']) {
+        await write(project, '$_copies/$name/.wayfinder-knowledge', marker);
+      }
+      await sources.get(project.path);
+      expect(await snapshot(), before);
+    });
+
+    test('leaves the lock of a project without wayfinder.json', () async {
+      await sources.put(project.path, _handbook, source(repository));
+      await config.delete();
+      final before = await lock.readAsString();
+      expect(await sources.get(project.path), isEmpty);
+      expect(await lock.readAsString(), before);
+    });
+
     test('keeps the bytes and the executable bit of thousands of '
         'files', () async {
       const count = 1200;
@@ -554,6 +614,36 @@ void main() {
       );
     });
 
+    test('is refused when the lock moved after the plan', () async {
+      await sources.put(project.path, _handbook, source(repository));
+      await write(repository, 'bundles/team/new.md', '# New\n');
+      await commit(repository);
+      final early = await sources.planUpdate(project.path, _handbook);
+      await write(repository, 'bundles/team/newer.md', '# Newer\n');
+      await commit(repository);
+      await sources.update(await sources.planUpdate(project.path, _handbook));
+      final before = await snapshot();
+      await expectLater(
+        sources.update(early),
+        throwsA(failure('resolution-stale')),
+      );
+      expect(await snapshot(), before);
+    });
+
+    test('never fetches', () async {
+      await sources.put(project.path, _handbook, source(repository));
+      await write(repository, 'bundles/team/new.md', '# New\n');
+      await commit(repository);
+      final update = await sources.planUpdate(project.path, _handbook);
+      await data.delete(recursive: true);
+      calls.clear();
+      await expectLater(
+        sources.update(update),
+        throwsA(failure('fetch-required')),
+      );
+      expect(calls.where(gitMayReachRemote), isEmpty);
+    });
+
     test('works when the locked commit is gone from the repository', () async {
       await sources.put(project.path, _handbook, source(repository));
       await data.delete(recursive: true);
@@ -716,6 +806,23 @@ void main() {
       );
       expect(calls, isEmpty);
       expect((await snapshot()).keys, ['$_copies/handbook/mine.md']);
+    });
+
+    test('says that a directory is where its .gitignore goes', () async {
+      final own = p.join(project.path, _copies, '.gitignore');
+      await Directory(own).create(recursive: true);
+      await configure(
+        (editor) => editor.setKnowledgeSource(_handbook, source(repository)),
+      );
+      for (final [status] in [
+        await sources.get(project.path),
+        await sources.restore(project.path),
+      ]) {
+        expect(
+          status.problem,
+          failure('knowledge-copy-unowned', contains('.gitignore')),
+        );
+      }
     });
 
     test('never leaves the project through a symbolic link', () async {
@@ -967,6 +1074,23 @@ void main() {
         expect((await resolver.resolve(project.path)).reused, isTrue);
       },
     );
+
+    test('the lock goes with the last source while the Profiles are '
+        'unresolved', () async {
+      final before = await config.readAsString();
+      await sources.put(project.path, _handbook, source(repository));
+      await write(repository, 'bundles/team/new.md', '# New\n');
+      final moved = await commit(repository);
+      await sources.remove(project.path, _handbook);
+      expect(await lock.exists(), isFalse);
+      expect(await config.readAsString(), before);
+      final again = await sources.put(
+        project.path,
+        _handbook,
+        source(repository),
+      );
+      expect(again.commit, moved);
+    });
 
     test('a source works before the Profiles resolve, and leaves them '
         'unresolved', () async {
