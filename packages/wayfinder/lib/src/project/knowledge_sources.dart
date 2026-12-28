@@ -1,6 +1,9 @@
 import 'dart:convert';
 import 'dart:io';
+import 'dart:typed_data';
 
+import 'package:collection/collection.dart';
+import 'package:okf/okf.dart';
 import 'package:path/path.dart' as p;
 
 import '../bundle_file_kind.dart';
@@ -17,6 +20,11 @@ const knowledgeSourceMaxFiles = 5000;
 
 /// The most bytes Wayfinder copies from one knowledge source, 64 MiB.
 const knowledgeSourceMaxBytes = 64 * 1024 * 1024;
+
+/// A knowledge bundle of a repository: its path there, and how many
+/// documents a reader would list in it. `index.md`, `log.md` and hidden
+/// files are not counted.
+typedef KnowledgeRepositoryBundle = ({String path, int documents});
 
 /// A repository [WayfinderKnowledgeSources.inspect] looked into, before a
 /// project names it.
@@ -37,7 +45,7 @@ final class KnowledgeRepository {
   /// The knowledge bundles the repository has at [commit]: those its own
   /// `wayfinder.json` applies a Profile to, or its `knowledge/` directory.
   /// Empty when it has neither.
-  final List<String> bundles;
+  final List<KnowledgeRepositoryBundle> bundles;
 }
 
 /// What moving a knowledge source to the newest commit of its ref would
@@ -70,13 +78,17 @@ final class KnowledgeUpdate {
   bool get isNewer => from != to;
 }
 
-/// The Markdown documents two commits differ in, by their sorted paths in
-/// the source's repository.
+/// The Markdown documents two commits differ in, sorted by path.
 typedef KnowledgeChanges = ({
-  List<String> added,
-  List<String> changed,
-  List<String> removed,
+  List<KnowledgeDocumentChange> added,
+  List<KnowledgeDocumentChange> changed,
+  List<KnowledgeDocumentChange> removed,
 });
+
+/// One document of [KnowledgeChanges]: its path in the source's repository
+/// and its title in the new commit, or in the old one when it was removed.
+/// [title] is null when the document has none or cannot be read.
+typedef KnowledgeDocumentChange = ({String path, String? title});
 
 /// The knowledge a project reads from other repositories: `get`, `restore`
 /// and `update` for its `knowledge_sources`, and the edits that add, change
@@ -154,7 +166,7 @@ final class WayfinderKnowledgeSources {
     );
   }
 
-  Future<List<String>> _bundlesIn(
+  Future<List<KnowledgeRepositoryBundle>> _bundlesIn(
     Directory repository,
     String commit,
     SourceSession session, {
@@ -168,6 +180,16 @@ final class WayfinderKnowledgeSources {
       type,
       session,
       borrowed: borrowed,
+    );
+    Future<KnowledgeRepositoryBundle> counted(String path) async => (
+      path: path,
+      documents: (await mirrors.listPaths(
+        repository,
+        commit,
+        path,
+        session,
+        borrowed: borrowed,
+      )).where(_isListedDocument).length,
     );
     if (await has('wayfinder.json', 'blob')) {
       final file = await mirrors.git(
@@ -194,11 +216,11 @@ final class WayfinderKnowledgeSources {
       if (config.bundles.isNotEmpty) {
         return [
           for (final bundle in config.bundles)
-            if (await has(bundle.path, 'tree')) bundle.path,
+            if (await has(bundle.path, 'tree')) await counted(bundle.path),
         ];
       }
     }
-    return [if (await has('knowledge', 'tree')) 'knowledge'];
+    return [if (await has('knowledge', 'tree')) await counted('knowledge')];
   }
 
   /// Points the knowledge source [id] of [project] at [source] in
@@ -316,7 +338,7 @@ final class WayfinderKnowledgeSources {
               session,
               borrowed: borrowed,
             )) {
-          changes = _compare(
+          final compared = _compare(
             from == to
                 ? after
                 : await _listSource(
@@ -330,6 +352,21 @@ final class WayfinderKnowledgeSources {
                     allowMissing: true,
                   ),
             after,
+          );
+          Future<List<KnowledgeDocumentChange>> titled(
+            List<GitTreeFile> files,
+          ) => _withTitles(
+            mirrors,
+            session,
+            repository,
+            id,
+            files,
+            borrowed: borrowed,
+          );
+          changes = (
+            added: await titled(compared.added),
+            changed: await titled(compared.changed),
+            removed: await titled(compared.removed),
           );
         }
         return KnowledgeUpdate._(
@@ -716,29 +753,86 @@ Future<List<GitTreeFile>> _listSource(
   return files;
 }
 
-/// The Markdown documents that differ between two listings of a source.
-KnowledgeChanges _compare(List<GitTreeFile> before, List<GitTreeFile> after) {
-  Map<String, String> documents(List<GitTreeFile> files) => {
-    for (final file in files)
+/// Whether a reader lists the file [path] of a bundle as a document.
+bool _isListedDocument(String path) =>
+    classifyBundleFile(path) == BundleFileKind.concept &&
+    !path.split('/').any((segment) => segment.startsWith('.'));
+
+/// The Markdown documents that differ between two listings of a source: the
+/// added and changed ones as [after] has them, the removed ones as [before]
+/// had them.
+({
+  List<GitTreeFile> added,
+  List<GitTreeFile> changed,
+  List<GitTreeFile> removed,
+})
+_compare(List<GitTreeFile> before, List<GitTreeFile> after) {
+  Map<String, GitTreeFile> documents(List<GitTreeFile> files) => {
+    for (final file in files.sortedBy((file) => file.path))
       if (classifyBundleFile(file.path) != BundleFileKind.asset)
-        file.path: file.object,
+        file.path: file,
   };
   final old = documents(before);
   final now = documents(after);
   return (
     added: [
-      for (final path in now.keys)
-        if (!old.containsKey(path)) path,
-    ]..sort(),
+      for (final file in now.values)
+        if (!old.containsKey(file.path)) file,
+    ],
     changed: [
-      for (final MapEntry(key: path, value: object) in now.entries)
-        if (old[path] case final previous? when previous != object) path,
-    ]..sort(),
+      for (final file in now.values)
+        if (old[file.path] case final previous?
+            when previous.object != file.object)
+          file,
+    ],
     removed: [
-      for (final path in old.keys)
-        if (!now.containsKey(path)) path,
-    ]..sort(),
+      for (final file in old.values)
+        if (!now.containsKey(file.path)) file,
+    ],
   );
+}
+
+/// [files] by path, each with the title its content has. A title only helps
+/// a person to recognize a document, so content that Git cannot give leaves
+/// it out and does not stop the plan.
+Future<List<KnowledgeDocumentChange>> _withTitles(
+  SourceMirrors mirrors,
+  SourceSession session,
+  Directory repository,
+  KnowledgeSourceId id,
+  List<GitTreeFile> files, {
+  required bool borrowed,
+}) async {
+  List<Uint8List>? contents;
+  try {
+    contents = await mirrors.readFiles(
+      repository,
+      files,
+      session,
+      borrowed: borrowed,
+      origin: 'Knowledge source $id',
+    );
+  } on BorrowedObjectUnavailable {
+    contents = null;
+  } on WayfinderProfileResolutionException {
+    contents = null;
+  }
+  return [
+    for (final (index, file) in files.indexed)
+      (
+        path: file.path,
+        title: contents == null ? null : _titleOf(contents[index]),
+      ),
+  ];
+}
+
+String? _titleOf(Uint8List content) {
+  try {
+    final title = OkfDocument.parse(utf8.decode(content)).title?.trim();
+    return title == null || title.isEmpty ? null : title;
+  } on FormatException {
+    return null;
+  }
 }
 
 /// `wayfinder.json` and `wayfinder.lock` of one project as one read found

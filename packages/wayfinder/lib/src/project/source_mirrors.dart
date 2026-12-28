@@ -597,6 +597,33 @@ final class SourceMirrors {
     return files;
   }
 
+  /// The path of every regular file under the directory [path] of
+  /// [repository] at [commit], relative to it. Unlike [listFiles], it leaves
+  /// out what Wayfinder would not install and needs no file's content.
+  Future<List<String>> listPaths(
+    Directory repository,
+    String commit,
+    String path,
+    SourceSession session, {
+    required bool borrowed,
+  }) async {
+    final listing = await git(
+      session,
+      ['ls-tree', '--full-tree', '-r', '-z', '$commit:$path'],
+      workingDirectory: repository.path,
+      borrowed: borrowed,
+    );
+    if (borrowed && listing.exitCode != 0) {
+      throw const BorrowedObjectUnavailable();
+    }
+    check(listing, 'read the files of $path at $commit');
+    return [
+      for (final entry
+          in utf8.decode(listing.stdout, allowMalformed: true).split('\x00'))
+        if (entry.startsWith('100')) entry.substring(entry.indexOf('\t') + 1),
+    ];
+  }
+
   /// The bytes of each of [files], in order. [origin] names them in a
   /// failure.
   ///
