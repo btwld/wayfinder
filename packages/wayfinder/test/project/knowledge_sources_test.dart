@@ -266,7 +266,7 @@ void main() {
         repository.path,
         ref: 'outside',
       );
-      expect(found.bundles, ['knowledge']);
+      expect(found.bundles.single.path, 'knowledge');
       await expectLater(
         sources.put(project.path, _handbook, source(repository, ref: 'inside')),
         throwsA(failure('knowledge-source-unresolved', contains('not UTF-8'))),
@@ -570,9 +570,15 @@ void main() {
       expect(await snapshot(), before);
       expect(update.isNewer, isTrue);
       expect(update.to, moved);
-      expect(update.changes!.added, ['bundles/team/new.md']);
-      expect(update.changes!.changed, ['bundles/team/decide.md']);
-      expect(update.changes!.removed, ['bundles/team/index.md']);
+      expect(update.changes!.added, [
+        (path: 'bundles/team/new.md', title: null),
+      ]);
+      expect(update.changes!.changed, [
+        (path: 'bundles/team/decide.md', title: null),
+      ]);
+      expect(update.changes!.removed, [
+        (path: 'bundles/team/index.md', title: null),
+      ]);
 
       calls.clear();
       final status = await sources.update(update);
@@ -587,6 +593,65 @@ void main() {
       final again = await sources.planUpdate(project.path, _handbook);
       expect(again.isNewer, isFalse);
       expect(again.changes!.added, isEmpty);
+    });
+
+    test('names each document by its title in the new commit, or in the old '
+        'one when it goes', () async {
+      String titled(String title) => '---\ntype: Note\ntitle: $title\n---\n';
+      await write(repository, 'bundles/team/gone.md', titled('Gone'));
+      await write(repository, 'bundles/team/kept.md', titled('Before'));
+      await commit(repository);
+      await sources.put(project.path, _handbook, source(repository));
+      await File(p.join(repository.path, 'bundles/team/gone.md')).delete();
+      await write(repository, 'bundles/team/kept.md', titled('After'));
+      await write(repository, 'bundles/team/a.md', titled("'  '"));
+      await write(repository, 'bundles/team/b.md', titled('[broken'));
+      await File(
+        p.join(repository.path, 'bundles/team/c.md'),
+      ).writeAsBytes(latin1.encode(titled('Caf\xe9')));
+      await write(repository, 'bundles/team/d.md', titled('New'));
+      await commit(repository);
+
+      final before = await snapshot();
+      calls.clear();
+      final update = await sources.planUpdate(project.path, _handbook);
+      expect(calls.where(gitMayReachRemote), hasLength(1));
+      expect(await snapshot(), before);
+      expect(update.changes!.added, [
+        (path: 'bundles/team/a.md', title: null),
+        (path: 'bundles/team/b.md', title: null),
+        (path: 'bundles/team/c.md', title: null),
+        (path: 'bundles/team/d.md', title: 'New'),
+      ]);
+      expect(update.changes!.changed, [
+        (path: 'bundles/team/kept.md', title: 'After'),
+      ]);
+      expect(update.changes!.removed, [
+        (path: 'bundles/team/gone.md', title: 'Gone'),
+      ]);
+    });
+
+    test('plans without titles when Git cannot give the content', () async {
+      await sources.put(project.path, _handbook, source(repository));
+      await write(repository, 'bundles/team/new.md', _document('New'));
+      await commit(repository);
+      final broken = WayfinderKnowledgeSources(
+        WayfinderProfileResolver(
+          dataDirectory: data,
+          git: (arguments, {workingDirectory, cancel}) async =>
+              arguments.contains('show')
+              ? const GitResult(128, [], 'fatal: bad object')
+              : runGit(
+                  arguments,
+                  workingDirectory: workingDirectory,
+                  cancel: cancel,
+                ),
+        ),
+      );
+      final update = await broken.planUpdate(project.path, _handbook);
+      expect(update.changes!.added, [
+        (path: 'bundles/team/new.md', title: null),
+      ]);
     });
 
     test('is refused when the source changed after the plan', () async {
@@ -711,8 +776,54 @@ void main() {
       final found = await sources.inspect(project.path, root.path);
       expect(found.ref, 'trunk');
       expect(found.commit, head);
-      expect(found.bundles, ['knowledge']);
+      expect(found.bundles, [(path: 'knowledge', documents: 0)]);
       expect(await snapshot(), isEmpty);
+    });
+
+    test('counts the documents that a reader lists', () async {
+      final root = await initialize('counted');
+      for (final path in [
+        'index.md',
+        'log.md',
+        'one.md',
+        'deep/index.md',
+        'deep/two.md',
+        'deep/.hidden.md',
+        '.drafts/three.md',
+        'data.json',
+      ]) {
+        await write(root, 'knowledge/$path', _document('Text'));
+      }
+      await commit(root);
+      final found = await sources.inspect(project.path, root.path);
+      expect(found.bundles, [(path: 'knowledge', documents: 2)]);
+
+      await sources.put(
+        project.path,
+        _handbook,
+        source(root, bundles: ['knowledge']),
+      );
+      final reader = await LocalKnowledgeProject.open(root: project, id: 'app');
+      addTearDown(reader.close);
+      final read = await reader.refresh();
+      expect(read.bundles.single.concepts, hasLength(2));
+      await read.release();
+
+      // A copy would refuse the symbolic link; the count leaves it out.
+      final blob = await fixtureGit(root.path, [
+        'rev-parse',
+        'HEAD:knowledge/one.md',
+      ]);
+      await fixtureGit(root.path, [
+        'update-index',
+        '--add',
+        '--cacheinfo',
+        '120000,$blob,knowledge/link.md',
+      ]);
+      await fixtureGit(root.path, ['commit', '-q', '-m', 'Link']);
+      final linked = await sources.inspect(project.path, root.path);
+      expect(linked.commit, isNot(found.commit));
+      expect(linked.bundles, found.bundles);
     });
 
     test('names the bundles its own wayfinder.json has', () async {
@@ -736,7 +847,7 @@ void main() {
           repository.path,
           ref: 'main',
         )).bundles,
-        ['bundles/team'],
+        [(path: 'bundles/team', documents: 1)],
       );
     });
 

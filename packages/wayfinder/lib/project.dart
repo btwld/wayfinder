@@ -84,7 +84,9 @@ export 'src/project/knowledge_copy.dart' show KnowledgeSourceStatus;
 export 'src/project/knowledge_sources.dart'
     show
         KnowledgeChanges,
+        KnowledgeDocumentChange,
         KnowledgeRepository,
+        KnowledgeRepositoryBundle,
         KnowledgeUpdate,
         WayfinderKnowledgeSources;
 export 'src/project/metadata_filter.dart' show KnowledgeMetadataFilter;

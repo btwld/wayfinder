@@ -252,13 +252,14 @@ Future<void> main() async {
   `knowledgeSources` says which sources have no current copy, and why.
 - `WayfinderKnowledgeSources(resolver)` manages those sources without
   touching the Profiles:
-  - `inspect` lists the bundles of a repository before the project names it;
+  - `inspect` lists the bundles of a repository, each with its number of
+    documents, before the project names it;
   - `put` adds or changes one source in `wayfinder.json`, pins its commit
     and writes its copy, and `remove` undoes that;
   - `get` pins and copies what is missing, and `restore` does it from the
     locked commits alone, as after a pull;
-  - `planUpdate` finds the newest commit and the documents it changes, and
-    `update` moves the source there without fetching;
+  - `planUpdate` finds the newest commit and the documents it changes, with
+    their titles, and `update` moves the source there without fetching;
   - the static `status` reports each source offline, without Git.
 
   An operation that may fetch takes `allowFetch`. `get` and `restore` return
