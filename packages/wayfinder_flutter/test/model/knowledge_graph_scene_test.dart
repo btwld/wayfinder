@@ -103,13 +103,56 @@ void main() {
       (l) => {scene.nodes[l.source].id, scene.nodes[l.target].id}.contains('a'),
     );
     expect(typed.typed, isTrue);
-    expect(typed.labels, ['depends-on']);
-    expect(typed.origins, isEmpty);
+    expect(typed.edges.single.relationship, 'depends-on');
     final body = scene.links.singleWhere(
       (l) => {scene.nodes[l.source].id, scene.nodes[l.target].id}.contains('b'),
     );
-    expect(body.labels, isEmpty);
-    expect(body.origins, [KnowledgeLinkOrigin.body]);
+    expect(body.edges, const [
+      KnowledgeGraphSceneEdge(origin: KnowledgeLinkOrigin.body),
+    ]);
+  });
+
+  test('a line keeps each link with its direction, and counts who links', () {
+    KnowledgeGraphEdge edge(String from, String to, {String? relationship}) =>
+        KnowledgeGraphEdge(
+          source: from,
+          target: to,
+          origin: relationship == null
+              ? KnowledgeLinkOrigin.body
+              : KnowledgeLinkOrigin.relationships,
+          resolution: KnowledgeLinkResolution.resolvedConcept,
+          relationship: relationship,
+        );
+    final scene = knowledgeGraphScene(
+      KnowledgeGraph(
+        bundle: 'knowledge',
+        nodes: [_node('a'), _node('b'), _node('c')],
+        edges: [
+          edge('a', 'b'),
+          edge('a', 'b'),
+          edge('b', 'a', relationship: 'depends-on'),
+          edge('c', 'a'),
+        ],
+      ),
+      const KnowledgeGraphQuery(scope: KnowledgeGraphScope.whole),
+    );
+    expect(scene.incoming, [2, 1, 0], reason: 'a, b, c');
+    expect(scene.mostIncoming, 2);
+    final [both, one] = scene.links;
+    expect((both.source, both.target), (0, 1));
+    expect(both.backward, isTrue);
+    expect(both.typed, isTrue);
+    expect(both.edges, const [
+      KnowledgeGraphSceneEdge(origin: KnowledgeLinkOrigin.body),
+      KnowledgeGraphSceneEdge(
+        origin: KnowledgeLinkOrigin.relationships,
+        relationship: 'depends-on',
+        backward: true,
+      ),
+    ]);
+    // A line runs the way its only link does.
+    expect((one.source, one.target), (2, 0));
+    expect(one.backward, isFalse);
   });
 
   test('the project default depth and the query show the same ring', () {
@@ -160,13 +203,13 @@ void main() {
 
   test('link origins keep their enum and the labels supply the words', () {
     const labels = KnowledgeGraphLabels();
-    expect(labels.linkOrigin(KnowledgeLinkOrigin.body), 'Linked in text');
-    expect(labels.linkOrigin(KnowledgeLinkOrigin.resource), 'Resource');
-    expect(labels.linkOrigin(KnowledgeLinkOrigin.sourceResource), 'Source');
-    expect(labels.linkOrigin(KnowledgeLinkOrigin.computation), 'Computation');
-    expect(labels.linkOrigin(KnowledgeLinkOrigin.executorResource), 'Executor');
-    expect(labels.linkOrigin(KnowledgeLinkOrigin.attesterResource), 'Attester');
-    expect(labels.linkOrigin(KnowledgeLinkOrigin.relationships), 'Related');
+    expect(labels.linkOrigin(KnowledgeLinkOrigin.body), 'in the text');
+    expect(labels.linkOrigin(KnowledgeLinkOrigin.resource), 'resource');
+    expect(labels.linkOrigin(KnowledgeLinkOrigin.sourceResource), 'source');
+    expect(labels.linkOrigin(KnowledgeLinkOrigin.computation), 'computation');
+    expect(labels.linkOrigin(KnowledgeLinkOrigin.executorResource), 'executor');
+    expect(labels.linkOrigin(KnowledgeLinkOrigin.attesterResource), 'attester');
+    expect(labels.linkOrigin(KnowledgeLinkOrigin.relationships), 'related');
   });
 
   test('depth reaches further rings', () {
@@ -338,7 +381,9 @@ void main() {
             expect(link.backward, isFalse);
             expect(
               scene.nodes[link.target],
-              same(link.labels.single == 'concept' ? concept : target),
+              same(
+                link.edges.single.relationship == 'concept' ? concept : target,
+              ),
             );
           }
         });

@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:math' as math;
 
 import 'package:flutter/gestures.dart';
@@ -10,6 +11,7 @@ import '../theme/wayfinder_reader_theme.dart';
 import 'knowledge_graph_hover_card.dart';
 import 'knowledge_graph_labels.dart';
 import 'knowledge_graph_legend.dart';
+import 'knowledge_graph_names.dart';
 import 'knowledge_graph_painter.dart';
 import 'knowledge_type_palette.dart';
 
@@ -22,6 +24,9 @@ typedef KnowledgeTooltipBuilder = Widget Function(
 
 /// The laid-out graph, drawn by one painter: nothing rebuilds per node or
 /// per frame while panning, zooming or hovering.
+///
+/// One node stands out, with its links and the nodes at their other end: the
+/// one under the pointer, else the one selected with [activeId].
 ///
 /// The host owns [scene], [activeId] and what selecting and opening a node do.
 ///
@@ -43,6 +48,11 @@ final class KnowledgeGraphCanvas extends StatefulWidget {
     required this.attentionOf,
     required this.onSelect,
     required this.onOpen,
+    this.openId,
+    this.brokenLinksOf,
+    this.showLegend = true,
+    this.controlsBuilder,
+    this.fitPadding = const EdgeInsets.all(24),
     this.typeIconOf,
     this.kindIconOf,
     this.tooltipBuilder,
@@ -55,11 +65,32 @@ final class KnowledgeGraphCanvas extends StatefulWidget {
   /// The colour of each concept type.
   final KnowledgeTypePalette palette;
 
-  /// The selected node, ringed.
+  /// The selected node.
   final String? activeId;
+
+  /// The document the host has open, ringed. A local graph rings its focus.
+  final String? openId;
 
   /// The findings a node's attention dot stands for, or null for no dot.
   final KnowledgeSeverity? Function(KnowledgeGraphSceneNode node) attentionOf;
+
+  /// How many broken links a node has. One or more gives it an error's dot,
+  /// and its card says how many. Without it, no node has any.
+  final int Function(KnowledgeGraphSceneNode node)? brokenLinksOf;
+
+  /// Whether a legend explains the types and the two kinds of line. Without
+  /// it, every line is solid.
+  final bool showLegend;
+
+  /// The host's zoom and fit controls, 12 px inside the top end corner and
+  /// under the hover card. Rebuilt as the view moves. Leave room for them in
+  /// [fitPadding].
+  final Widget Function(BuildContext context, KnowledgeGraphCanvasState canvas)?
+  controlsBuilder;
+
+  /// The room Fit keeps between the dots and the canvas's edges. Names may
+  /// use half of the default.
+  final EdgeInsets fitPadding;
 
   /// Called with a node's id when it is selected.
   final ValueChanged<String> onSelect;
@@ -96,8 +127,17 @@ final class KnowledgeGraphCanvasState extends State<KnowledgeGraphCanvas>
   final _legendKey = GlobalKey();
   final _focusNode = FocusNode(debugLabel: 'KnowledgeGraphCanvas');
 
-  /// Each node's label size, for framing; cleared with [_labels].
-  final _labelSizes = <int, Size>{};
+  /// The room each name needs; cleared with [_labels].
+  List<Size>? _labelSizes;
+
+  /// Where the names go; null once the layout, the zoom or the text changed.
+  KnowledgeGraphNames? _names;
+
+  /// The zoom [_names] is for.
+  double? _namesScale;
+
+  /// Ends a run of wheel events.
+  Timer? _wheelRest;
   late final _fade = AnimationController(
     vsync: this,
     duration: const Duration(milliseconds: 180),
@@ -114,18 +154,20 @@ final class KnowledgeGraphCanvasState extends State<KnowledgeGraphCanvas>
   Size _size = Size.zero;
   bool _needsFit = true;
 
+  /// Whether the layout has yet to take the shape of the view.
+  bool _needsShape = true;
+
+  /// The size of the area the graph was last fitted to.
+  Size _fitArea = Size.zero;
+
   /// Whether the view is still the fitted one: nobody has panned, zoomed
   /// or re-centred since. Framing changes then fit again.
   bool _fitted = false;
   Size _legendSize = Size.zero;
-  WayfinderReaderThemeData? _theme;
+  late WayfinderReaderThemeData _theme;
   double _startScale = 1;
   Offset _startPan = Offset.zero, _startFocal = Offset.zero;
   ({String id, Offset position, Duration at})? _lastClick;
-  List<int> _labelOrder = const [];
-
-  /// Each node's place in [_labelOrder].
-  List<int> _labelRank = const [];
   TextScaler _textScaler = TextScaler.noScaling;
   TextDirection _textDirection = TextDirection.ltr;
   bool _reduceMotion = false;
@@ -139,10 +181,10 @@ final class KnowledgeGraphCanvasState extends State<KnowledgeGraphCanvas>
   void initState() {
     super.initState();
     FocusManager.instance.addHighlightModeListener(_highlightChanged);
-    _rankLabels();
+    _focusNode.addListener(() => setState(() {}));
     _move.addListener(_stepMove);
     _move.addStatusListener((status) {
-      if (status == AnimationStatus.completed) _viewSettled();
+      if (status == AnimationStatus.completed) _zoomSettled();
     });
   }
 
@@ -151,13 +193,9 @@ final class KnowledgeGraphCanvasState extends State<KnowledgeGraphCanvas>
     if (_focusNode.hasFocus) setState(() {});
   }
 
-  void _rankLabels() {
-    _labelOrder = _priority(scene);
-    _labelRank = List<int>.filled(_labelOrder.length, 0);
-    for (final (rank, node) in _labelOrder.indexed) {
-      _labelRank[node] = rank;
-    }
-  }
+  bool get _showsFocus =>
+      _focusNode.hasFocus &&
+      FocusManager.instance.highlightMode == FocusHighlightMode.traditional;
 
   @override
   void didUpdateWidget(KnowledgeGraphCanvas oldWidget) {
@@ -165,11 +203,10 @@ final class KnowledgeGraphCanvasState extends State<KnowledgeGraphCanvas>
     final old = oldWidget;
     if (!identical(old.scene, scene)) {
       _clearLabels();
-      _rankLabels();
       _hover.value = null;
       if (!scene.indexById.containsKey(_lastClick?.id)) _lastClick = null;
       if (!sameKnowledgeGraphLayout(old.scene, scene)) {
-        _needsFit = true;
+        _needsFit = _needsShape = true;
         if (_reduceMotion) {
           _fade.value = 1;
         } else {
@@ -177,6 +214,8 @@ final class KnowledgeGraphCanvasState extends State<KnowledgeGraphCanvas>
         }
       }
     }
+    if (old.openId != widget.openId) _names = null;
+    if (_fitted && old.fitPadding != widget.fitPadding) _needsFit = true;
   }
 
   @override
@@ -185,26 +224,24 @@ final class KnowledgeGraphCanvasState extends State<KnowledgeGraphCanvas>
     final textScaler =
         MediaQuery.maybeTextScalerOf(context) ?? TextScaler.noScaling;
     final textDirection = Directionality.maybeOf(context) ?? TextDirection.ltr;
-    final theme = WayfinderReaderTheme.of(context);
-    if (_fitted &&
-        (_textScaler != textScaler ||
-            _textDirection != textDirection ||
-            _theme?.fontFamily != theme.fontFamily)) {
-      _needsFit = true;
-    }
+    // The legend changes sides, and names take other sides.
+    if (_fitted && _textDirection != textDirection) _needsFit = true;
     _textScaler = textScaler;
     _textDirection = textDirection;
     _reduceMotion = MediaQuery.maybeDisableAnimationsOf(context) ?? false;
+    _theme = WayfinderReaderTheme.of(context);
     _clearLabels();
   }
 
   void _clearLabels() {
     _labels.clear();
-    _labelSizes.clear();
+    _labelSizes = null;
+    _names = null;
   }
 
   @override
   void dispose() {
+    _wheelRest?.cancel();
     _viewport.dispose();
     _hover.dispose();
     FocusManager.instance.removeHighlightModeListener(_highlightChanged);
@@ -231,98 +268,93 @@ final class KnowledgeGraphCanvasState extends State<KnowledgeGraphCanvas>
     return order;
   }
 
-  /// The room kept between the framed graph and the canvas's edges.
-  static const _fitMargin = 24.0;
+  /// How far names may reach past the area the dots are fitted to.
+  static const _nameReach = 12.0;
 
   /// The room kept between the framed graph and the legend card.
   static const _legendGap = 12.0;
 
-  /// How far the legend card sits from the canvas's corner.
+  /// How far the legend card and the controls sit from the canvas's corner.
   static const _legendInset = 12.0;
 
-  /// The laid-out size of node [i]'s label.
-  Size _labelSize(int i) {
-    final emphasis = _emphasised(i);
-    return _labelSizes.putIfAbsent(i * 2 + (emphasis ? 1 : 0), () {
-      final painter =
-          TextPainter(
-            text: TextSpan(
-              text: scene.nodes[i].title,
-              style: knowledgeGraphLabelStyle(
-                _theme ?? WayfinderReaderTheme.of(context),
-                emphasis: emphasis,
-              ),
-            ),
-            textDirection: _textDirection,
-            textScaler: _textScaler,
-            maxLines: 1,
-            ellipsis: '…',
-          )..layout(
-            maxWidth: knowledgeGraphLabelMaxWidth(scene, i, emphasis: emphasis),
-          );
-      final size = painter.size;
-      painter.dispose();
-      return size;
-    });
-  }
+  /// The node of the open document.
+  int? get _openIndex => scene.indexById[widget.openId] ?? scene.focus;
 
-  bool _emphasised(int i) =>
-      i == scene.focus || i == scene.indexById[widget.activeId];
+  /// How far node [i] reaches from its middle at [scale], its ring included.
+  double _edge(int i, double scale) =>
+      knowledgeGraphNodeRadius(scene, i, scale) +
+      (i == _openIndex
+          ? knowledgeGraphRingGap + knowledgeGraphRingWidth / 2
+          : 0);
 
-  /// Whether node [i]'s label shows at [scale], overlaps aside: as the
-  /// painter decides.
-  bool _labelShown(int i, double scale) {
-    if (_emphasised(i)) return true;
-    final always = scene.query.scope == KnowledgeGraphScope.whole
-        ? _labelRank[i] < knowledgeGraphAlwaysLabelled
-        : (scene.nodes[i].distance ?? 9) <= 1;
-    return always ||
-        knowledgeGraphZoomAlpha(scale) >= knowledgeGraphMinLabelAlpha;
-  }
-
-  /// Every node with its ring and its shown label at [scale], in scene
-  /// coordinates times [scale]: what Fit keeps in view.
-  Rect _extent(double scale, {int? only}) {
+  /// Every dot with its ring at [scale], before the pan: what Fit frames.
+  Rect _extent(double scale) {
     if (scene.nodes.isEmpty) return Rect.zero;
-    var left = double.infinity, top = double.infinity;
-    var right = -double.infinity, bottom = -double.infinity;
-    final end = only == null ? scene.nodes.length : only + 1;
-    for (var i = only ?? 0; i < end; i++) {
-      final x = scene.x(i) * scale, y = scene.y(i) * scale;
-      final ring =
-          knowledgeGraphNodeRadius(scene, i, scale) +
-          (_emphasised(i) ? 4.5 : 0);
-      var halfWidth = ring, below = ring;
-      if (_labelShown(i, scale)) {
-        final label = _labelSize(i);
-        halfWidth = math.max(
-          halfWidth,
-          label.width / 2 + knowledgeGraphLabelHalo,
-        );
-        below =
-            knowledgeGraphNodeRadius(scene, i, scale) +
-            3 +
-            label.height +
-            knowledgeGraphLabelHalo;
-        below = math.max(below, ring);
-      }
-      left = math.min(left, x - halfWidth);
-      right = math.max(right, x + halfWidth);
-      top = math.min(top, y - ring);
-      bottom = math.max(bottom, y + below);
-    }
-    if (scene.focus case final focus? when only == null) {
-      // A local graph keeps its focus in the middle of what it frames.
-      final centre = Offset(scene.x(focus), scene.y(focus)) * scale;
-      final halfWidth = math.max(centre.dx - left, right - centre.dx);
-      final halfHeight = math.max(centre.dy - top, bottom - centre.dy);
-      return Rect.fromCenter(
-        center: centre,
-        width: halfWidth * 2,
-        height: halfHeight * 2,
+    var extent = Rect.fromCircle(
+      center: _viewport.unpanned(scene, 0, scale),
+      radius: _edge(0, scale),
+    );
+    for (var i = 1; i < scene.nodes.length; i++) {
+      extent = extent.expandToInclude(
+        Rect.fromCircle(
+          center: _viewport.unpanned(scene, i, scale),
+          radius: _edge(i, scale),
+        ),
       );
     }
-    return Rect.fromLTRB(left, top, right, bottom);
+    if (scene.focus case final focus?) {
+      // A local graph keeps its focus in the middle of what it frames.
+      final centre = _viewport.unpanned(scene, focus, scale);
+      return Rect.fromCenter(
+        center: centre,
+        width: 2 * math.max(centre.dx - extent.left, extent.right - centre.dx),
+        height: 2 * math.max(centre.dy - extent.top, extent.bottom - centre.dy),
+      );
+    }
+    return extent;
+  }
+
+  /// Where each name goes at the current zoom.
+  KnowledgeGraphNames get _placedNames {
+    if (_names case final names?) return names;
+    final scale = _namesScale = _viewport.scale;
+    final extent = _extent(scale);
+    return _names = KnowledgeGraphNames(
+      dots: [
+        for (var i = 0; i < scene.nodes.length; i++)
+          _viewport.unpanned(scene, i, scale),
+      ],
+      radii: [for (var i = 0; i < scene.nodes.length; i++) _edge(i, scale)],
+      sizes: _labelSizes ??= knowledgeGraphLabelSizes(
+        scene,
+        _theme,
+        _textScaler,
+        _textDirection,
+      ),
+      lines: [for (final link in scene.links) (link.source, link.target)],
+      // The view when all of the graph fits it, else the graph itself.
+      frame: Rect.fromCenter(
+        center: extent.center,
+        width: math.max(extent.width, _fitArea.width) + 2 * _nameReach,
+        height: math.max(extent.height, _fitArea.height) + 2 * _nameReach,
+      ),
+      order: _priority(scene),
+    );
+  }
+
+  /// Node [i] with its ring and its name, on the canvas.
+  Rect _nodeBounds(int i) {
+    final names = _placedNames;
+    final at = _screen(i), edge = _edge(i, _viewport.scale);
+    final dot = Rect.fromCircle(center: at, radius: edge);
+    final side = i == scene.indexById[widget.activeId]
+        ? names.forcedSideOf(i)
+        : names.sideOf(i);
+    return side == null
+        ? dot
+        : dot.expandToInclude(
+            knowledgeGraphNameBox(at, edge, names.sizes[i], side),
+          );
   }
 
   /// The largest scale, up to 1.4, at which [_extent] fits [area].
@@ -378,11 +410,25 @@ final class KnowledgeGraphCanvasState extends State<KnowledgeGraphCanvas>
           ];
   }
 
-  /// The view that frames every node and its label inside the canvas,
+  /// Stretches a new layout towards the shape of the view, so it fills it.
+  /// A local graph keeps its rings round.
+  void _takeShape() {
+    _viewport.shape = const Offset(1, 1);
+    if (scene.focus != null) return;
+    final extent = _extent(1);
+    final area = widget.fitPadding.deflateSize(_size);
+    if (extent.isEmpty || area.isEmpty) return;
+    final stretch = math
+        .sqrt(area.aspectRatio / extent.size.aspectRatio)
+        .clamp(0.7, 1.45);
+    _viewport.shape = Offset(stretch, 1 / stretch);
+  }
+
+  /// The view that frames every dot inside the canvas,
   /// clear of the legend: the legend's footprint insets the canvas from
   /// below or from the left, whichever leaves the graph larger.
   ({double scale, Offset pan}) _fitTarget() {
-    final canvas = (Offset.zero & _size).deflate(_fitMargin);
+    final canvas = _fitCanvas;
     final areas = _frames(canvas);
     Rect? best;
     var bestScale = -1.0;
@@ -395,8 +441,23 @@ final class KnowledgeGraphCanvasState extends State<KnowledgeGraphCanvas>
       }
     }
     final area = best ?? canvas;
+    _fitArea = area.size;
     final scale = best == null ? _scaleToFit(canvas.size) : bestScale;
     return (scale: scale, pan: area.center - _extent(scale).center);
+  }
+
+  /// The canvas inside [KnowledgeGraphCanvas.fitPadding].
+  Rect get _fitCanvas => widget.fitPadding.deflateRect(Offset.zero & _size);
+
+  /// Places the names again after a zoom, which only carried them along.
+  void _zoomSettled() {
+    _wheelRest?.cancel();
+    if (!mounted) return;
+    if (_viewport.scale != _namesScale) {
+      setState(() => _names = null);
+    } else {
+      _viewSettled();
+    }
   }
 
   /// Rebuilds what screen readers see, which paints alone would leave where
@@ -417,6 +478,7 @@ final class KnowledgeGraphCanvasState extends State<KnowledgeGraphCanvas>
     _move.stop();
     final target = _fitTarget();
     _viewport.set(target.scale, target.pan, notify: notify);
+    _names = null;
     _fitted = true;
   }
 
@@ -425,7 +487,10 @@ final class KnowledgeGraphCanvasState extends State<KnowledgeGraphCanvas>
   @visibleForTesting
   Rect framedBounds() {
     final box = context.findRenderObject()! as RenderBox;
-    final extent = _extent(_viewport.scale).shift(_viewport.pan);
+    var extent = _extent(_viewport.scale).shift(_viewport.pan);
+    for (var i = 0; i < scene.nodes.length; i++) {
+      extent = extent.expandToInclude(_nodeBounds(i));
+    }
     return box.localToGlobal(extent.topLeft) & extent.size;
   }
 
@@ -445,8 +510,7 @@ final class KnowledgeGraphCanvasState extends State<KnowledgeGraphCanvas>
     if (size == _legendSize) return;
     _legendSize = size;
     if (_fitted && !_size.isEmpty) {
-      _fitNow(notify: true);
-      _viewSettled();
+      setState(() => _fitNow(notify: true));
     }
   }
 
@@ -460,14 +524,14 @@ final class KnowledgeGraphCanvasState extends State<KnowledgeGraphCanvas>
     }
     final scale = math.max(_viewport.scale, 0.9);
     final centre = _size.center(Offset.zero);
-    _animateTo(scale, centre - Offset(scene.x(index), scene.y(index)) * scale);
+    _animateTo(scale, centre - _viewport.unpanned(scene, index, scale));
   }
 
   void _animateTo(double scale, Offset pan) {
     if (_reduceMotion) {
       _move.stop();
       _viewport.set(scale, pan);
-      _viewSettled();
+      _zoomSettled();
       return;
     }
     _moveFrom = (scale: _viewport.scale, pan: _viewport.pan);
@@ -484,10 +548,7 @@ final class KnowledgeGraphCanvasState extends State<KnowledgeGraphCanvas>
     );
   }
 
-  Offset _screen(int node) => Offset(
-    scene.x(node) * _viewport.scale + _viewport.pan.dx,
-    scene.y(node) * _viewport.scale + _viewport.pan.dy,
-  );
+  Offset _screen(int node) => _viewport.at(scene, node);
 
   double _radius(int node) =>
       knowledgeGraphNodeRadius(scene, node, _viewport.scale);
@@ -631,9 +692,14 @@ final class KnowledgeGraphCanvasState extends State<KnowledgeGraphCanvas>
 
   /// Keep the selected ring and label visible without changing the zoom.
   void _reveal(int index) {
-    final scale = _viewport.scale;
-    final bounds = _extent(scale, only: index).shift(_viewport.pan);
-    final canvas = (Offset.zero & _size).deflate(_fitMargin);
+    // The dot stays as far inside as Fit puts it, and its name may reach on.
+    final bounds = _nodeBounds(index).expandToInclude(
+      Rect.fromCircle(
+        center: _screen(index),
+        radius: _edge(index, _viewport.scale) + _nameReach,
+      ),
+    );
+    final canvas = _fitCanvas.inflate(_nameReach);
     Offset? best;
     for (final area in _frames(canvas)) {
       if (area.width < bounds.width || area.height < bounds.height) continue;
@@ -650,7 +716,7 @@ final class KnowledgeGraphCanvasState extends State<KnowledgeGraphCanvas>
     final delta = best ?? canvas.center - _screen(index);
     _move.stop();
     _fitted = false;
-    _viewport.set(scale, _viewport.pan + delta);
+    _viewport.set(_viewport.scale, _viewport.pan + delta);
     _viewSettled();
   }
 
@@ -693,7 +759,6 @@ final class KnowledgeGraphCanvasState extends State<KnowledgeGraphCanvas>
       if (next != null) _selectWithKeyboard(next);
       return KeyEventResult.handled;
     }
-    final centre = _size.center(Offset.zero);
     if (key == LogicalKeyboardKey.enter ||
         key == LogicalKeyboardKey.numpadEnter ||
         key == LogicalKeyboardKey.space) {
@@ -706,11 +771,11 @@ final class KnowledgeGraphCanvasState extends State<KnowledgeGraphCanvas>
     if (key == LogicalKeyboardKey.equal ||
         key == LogicalKeyboardKey.add ||
         key == LogicalKeyboardKey.numpadAdd) {
-      _zoomAt(centre, 1.25);
+      zoomIn();
       if (scene.indexById[widget.activeId] case final active?) _reveal(active);
     } else if (key == LogicalKeyboardKey.minus ||
         key == LogicalKeyboardKey.numpadSubtract) {
-      _zoomAt(centre, 0.8);
+      zoomOut();
     } else if (key == LogicalKeyboardKey.digit0 ||
         key == LogicalKeyboardKey.numpad0) {
       fit();
@@ -723,18 +788,58 @@ final class KnowledgeGraphCanvasState extends State<KnowledgeGraphCanvas>
     return KeyEventResult.handled;
   }
 
-  void _zoomAt(Offset point, double factor) {
+  /// The zoom, 1 at the size the graph was laid out at.
+  double get zoom => _viewport.scale;
+
+  /// Zooms in one step around the middle.
+  void zoomIn() => _zoomAt(_size.center(Offset.zero), 1.25);
+
+  /// Zooms out one step around the middle.
+  void zoomOut() => _zoomAt(_size.center(Offset.zero), 0.8);
+
+  /// Zooms around [point]. A turn of a wheel comes as many small steps, and
+  /// the zoom has settled when they stop.
+  void _zoomAt(Offset point, double factor, {bool wheel = false}) {
     _move.stop();
     _fitted = false;
     final scale = (_viewport.scale * factor).clamp(0.08, 4.0);
     final world = (point - _viewport.pan) / _viewport.scale;
     _viewport.set(scale, point - world * scale);
-    _viewSettled();
+    if (wheel) {
+      _wheelRest?.cancel();
+      _wheelRest = Timer(const Duration(milliseconds: 120), _zoomSettled);
+      _viewSettled();
+    } else {
+      _zoomSettled();
+    }
   }
+
+  /// The card of a node takes the place of its name.
+  Widget _card(KnowledgeGraphHover hover, List<int> brokenLinks) =>
+      KnowledgeGraphHoverCard(
+        scene: scene,
+        hover: hover,
+        anchor: switch (hover.node) {
+          final node? => Rect.fromCircle(
+            center: _screen(node),
+            radius: _edge(node, _viewport.scale),
+          ),
+          null => hover.at & Size.zero,
+        },
+        side: switch (hover.node) {
+          final node? => _placedNames.forcedSideOf(node),
+          null => KnowledgeGraphNameSide.above,
+        },
+        brokenLinks: switch (hover.node) {
+          final node? => brokenLinks[node],
+          null => 0,
+        },
+        labels: widget.labels,
+      );
 
   @override
   Widget build(BuildContext context) {
-    final theme = _theme = WayfinderReaderTheme.of(context);
+    final theme = _theme;
     WidgetsBinding.instance.addPostFrameCallback(_measureLegend);
     return LayoutBuilder(
       builder: (context, constraints) {
@@ -746,21 +851,32 @@ final class KnowledgeGraphCanvasState extends State<KnowledgeGraphCanvas>
         }
         if (_needsFit && size.width > 0 && size.height > 0) {
           _needsFit = false;
+          if (_needsShape) {
+            _needsShape = false;
+            _takeShape();
+          }
           _fitNow();
         }
+        final active = scene.indexById[widget.activeId];
+        final brokenLinks = [
+          for (final node in scene.nodes) widget.brokenLinksOf?.call(node) ?? 0,
+        ];
         final painter = KnowledgeGraphPainter(
           scene: scene,
           viewport: _viewport,
           hover: _hover,
           labels: _labels,
-          labelOrder: _labelOrder,
-          labelRank: _labelRank,
+          names: _placedNames,
+          showLegend: widget.showLegend,
           palette: widget.palette,
           theme: theme,
           textScaler: _textScaler,
           textDirection: _textDirection,
-          activeIndex: scene.indexById[widget.activeId],
+          activeIndex: active,
+          openIndex: _openIndex,
+          showsFocus: _showsFocus,
           attention: [for (final node in scene.nodes) widget.attentionOf(node)],
+          brokenLinks: brokenLinks,
           words: widget.labels,
           onSelect: widget.onSelect,
           onOpen: widget.onOpen,
@@ -768,20 +884,14 @@ final class KnowledgeGraphCanvasState extends State<KnowledgeGraphCanvas>
         return Focus(
           focusNode: _focusNode,
           onKeyEvent: _key,
-          child: ListenableBuilder(
-            listenable: _focusNode,
-            builder: (context, child) => DecoratedBox(
-              position: DecorationPosition.foreground,
-              decoration: BoxDecoration(
-                border:
-                    _focusNode.hasFocus &&
-                        FocusManager.instance.highlightMode ==
-                            FocusHighlightMode.traditional
-                    ? Border.all(color: theme.foreground, width: 2)
-                    : null,
-                borderRadius: BorderRadius.all(theme.smallRadius),
-              ),
-              child: child,
+          child: DecoratedBox(
+            position: DecorationPosition.foreground,
+            // With nothing selected, the focus shows on the canvas itself.
+            decoration: BoxDecoration(
+              border: _showsFocus && active == null
+                  ? Border.all(color: theme.focusRing, width: 2)
+                  : null,
+              borderRadius: BorderRadius.all(theme.smallRadius),
             ),
             child: Stack(
               fit: StackFit.expand,
@@ -802,6 +912,7 @@ final class KnowledgeGraphCanvasState extends State<KnowledgeGraphCanvas>
                               -(event as PointerScrollEvent).scrollDelta.dy /
                                   400,
                             ),
+                            wheel: true,
                           ),
                         );
                       }
@@ -820,7 +931,7 @@ final class KnowledgeGraphCanvasState extends State<KnowledgeGraphCanvas>
                         behavior: HitTestBehavior.opaque,
                         onTapUp: _tap,
                         onLongPressStart: _longPress,
-                        onScaleEnd: (_) => _viewSettled(),
+                        onScaleEnd: (_) => _zoomSettled(),
                         onScaleStart: (details) {
                           _move.stop();
                           _fitted = false;
@@ -854,32 +965,22 @@ final class KnowledgeGraphCanvasState extends State<KnowledgeGraphCanvas>
                     ),
                   ),
                 ),
-                ValueListenableBuilder<KnowledgeGraphHover?>(
-                  valueListenable: _hover,
-                  builder: (context, hover, _) => hover == null
-                      ? const SizedBox.shrink()
-                      : KnowledgeGraphHoverCard(
-                          scene: scene,
-                          hover: hover,
-                          size: _size,
-                          labels: widget.labels,
-                        ),
-                ),
-                PositionedDirectional(
-                  start: _legendInset,
-                  bottom: _legendInset,
-                  child: KeyedSubtree(
-                    key: _legendKey,
-                    child: KnowledgeGraphLegend(
-                      scene: scene,
-                      palette: widget.palette,
-                      typeIconOf: widget.typeIconOf,
-                      kindIconOf: widget.kindIconOf,
-                      tooltipBuilder: widget.tooltipBuilder,
-                      labels: widget.labels,
+                if (widget.showLegend)
+                  PositionedDirectional(
+                    start: _legendInset,
+                    bottom: _legendInset,
+                    child: KeyedSubtree(
+                      key: _legendKey,
+                      child: KnowledgeGraphLegend(
+                        scene: scene,
+                        palette: widget.palette,
+                        typeIconOf: widget.typeIconOf,
+                        kindIconOf: widget.kindIconOf,
+                        tooltipBuilder: widget.tooltipBuilder,
+                        labels: widget.labels,
+                      ),
                     ),
                   ),
-                ),
                 if (scene.links.isEmpty && scene.nodes.length <= 1)
                   Positioned(
                     left: 0,
@@ -895,6 +996,22 @@ final class KnowledgeGraphCanvasState extends State<KnowledgeGraphCanvas>
                       ),
                     ),
                   ),
+                if (widget.controlsBuilder case final controls?)
+                  PositionedDirectional(
+                    end: _legendInset,
+                    top: _legendInset,
+                    child: ListenableBuilder(
+                      listenable: _viewport,
+                      builder: (context, _) => controls(context, this),
+                    ),
+                  ),
+                ListenableBuilder(
+                  listenable: Listenable.merge([_hover, _viewport]),
+                  builder: (context, _) => switch (_hover.value) {
+                    final hover? => _card(hover, brokenLinks),
+                    null => const SizedBox.shrink(),
+                  },
+                ),
               ],
             ),
           ),

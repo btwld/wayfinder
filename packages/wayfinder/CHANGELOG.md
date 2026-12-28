@@ -9,6 +9,8 @@
 - `WayfinderConfigEditor` adds, changes and removes knowledge sources.
   Removing the last Profile now drops the emptied `profiles` member, and an
   empty editor starts without one.
+- A refused graph lists the documents it could not read in
+  `KnowledgeFailure.paths`, relative to the project root.
 
 # 0.5.0
 

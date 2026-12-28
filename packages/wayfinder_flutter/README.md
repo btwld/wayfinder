@@ -35,14 +35,25 @@ KnowledgeGraphCanvas(
   // Pass every concept of the bundle, so a type keeps its colour in any view.
   palette: KnowledgeTypePalette.of(concepts),
   activeId: selectedId,
+  openId: openDocumentId,
   attentionOf: (node) => null,
   onSelect: (id) => setState(() => selectedId = id),
   onOpen: openDocument,
 );
 ```
 
-A `GlobalKey<KnowledgeGraphCanvasState>` gives a host's own toolbar `fit()` and
-`recentre()`. The legend shows icons only if the host passes `typeIconOf` and
+The concept in `activeId` stands out with its links and the concepts at their
+other end, until the pointer is on another one. `openId` has a ring.
+
+For a graph without colours, pass `KnowledgeTypePalette.of(const [])` and
+`showLegend: false`. Every line is then solid, and a card still says what each
+link is. `brokenLinksOf` marks the concepts with broken links and puts the count
+on their card.
+
+`controlsBuilder` places a host's own controls in the top end corner and gives
+them `zoom`, `zoomIn()`, `zoomOut()` and `fit()`. Leave room for them in
+`fitPadding`. From elsewhere, a `GlobalKey<KnowledgeGraphCanvasState>` reaches the
+same methods and `recentre()`. The legend shows icons only if the host passes `typeIconOf` and
 `kindIconOf`, and `tooltipBuilder` puts the host's tooltip on its "Other" row. Its
 words come from `KnowledgeGraphLabels`; extend that class to translate them.
 

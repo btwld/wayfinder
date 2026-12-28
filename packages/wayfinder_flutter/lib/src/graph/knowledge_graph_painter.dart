@@ -1,5 +1,6 @@
 import 'dart:math' as math;
 
+import 'package:flutter/foundation.dart' show listEquals;
 import 'package:flutter/rendering.dart';
 import 'package:flutter/widgets.dart';
 
@@ -7,18 +8,32 @@ import '../model/knowledge_graph_scene.dart';
 import '../model/knowledge_severity.dart';
 import '../theme/wayfinder_reader_theme.dart';
 import 'knowledge_graph_labels.dart';
+import 'knowledge_graph_names.dart';
 import 'knowledge_type_palette.dart';
 
-/// Pan and zoom of the canvas: screen = scene × [scale] + [pan].
+/// Pan and zoom of the canvas: screen = scene × [shape] × [scale] + [pan].
 final class KnowledgeGraphViewport extends ChangeNotifier {
   double scale = 1;
   Offset pan = Offset.zero;
+
+  /// How a new layout is stretched to the shape of the view.
+  Offset shape = const Offset(1, 1);
 
   void set(double scale, Offset pan, {bool notify = true}) {
     this.scale = scale;
     this.pan = pan;
     if (notify) notifyListeners();
   }
+
+  /// Where [node] is at [scale], before the pan.
+  Offset unpanned(KnowledgeGraphScene scene, int node, double scale) => Offset(
+    scene.x(node) * shape.dx * scale,
+    scene.y(node) * shape.dy * scale,
+  );
+
+  /// Where [node] is on the canvas.
+  Offset at(KnowledgeGraphScene scene, int node) =>
+      unpanned(scene, node, scale) + pan;
 }
 
 /// What the pointer is over: a node or a link, and where.
@@ -38,76 +53,120 @@ final class KnowledgeGraphHover {
   int get hashCode => Object.hash(node, link);
 }
 
+/// A concept's dot is 8 px across, and up to 16 px for the one that most
+/// others link to. Below half the zoom they shrink, so a large graph stays
+/// open.
 double knowledgeGraphNodeRadius(
   KnowledgeGraphScene scene,
   int node,
   double scale,
 ) {
-  final zoom = scale.clamp(0.55, 1.5);
-  if (node == scene.focus) return 8.5 * zoom;
+  final zoom = (scale * 2).clamp(0.5, 1.0);
   if (!scene.nodes[node].isConcept) return 3.5 * zoom;
-  final degree = scene.degrees[node];
-  final base = scene.query.scope == KnowledgeGraphScope.whole
-      ? 2.6 + math.min(5.5, math.sqrt(degree) * 0.9)
-      : 4.2 + math.min(3.0, math.sqrt(degree) * 0.6);
-  return base * zoom;
+  final most = scene.mostIncoming;
+  final share = most == 0 ? 0.0 : scene.incoming[node] / most;
+  return (4 + 4 * math.sqrt(share)) * zoom;
 }
 
-/// How many of a whole-bundle graph's labels show at any zoom.
-const knowledgeGraphAlwaysLabelled = 14;
+/// From a dot's edge to the middle of the ring around it.
+const knowledgeGraphRingGap = 4.0;
 
-/// Below this opacity a label is not drawn.
-const knowledgeGraphMinLabelAlpha = 0.08;
+/// The width of the ring around the open document.
+const knowledgeGraphRingWidth = 1.5;
 
-/// The halo drawn around a label, past its text.
-const knowledgeGraphLabelHalo = 1.5;
+/// The width of the ring around the node with keyboard focus.
+const knowledgeGraphFocusRingWidth = 2.0;
 
-/// How far zoom has revealed the labels that only show close up.
-double knowledgeGraphZoomAlpha(double scale) =>
-    ((scale - 0.85) / 0.6).clamp(0.0, 1.0);
-
-/// A node label's text style, colour aside.
+/// The style of a node's name, colour aside.
 TextStyle knowledgeGraphLabelStyle(
   WayfinderReaderThemeData theme, {
   required bool emphasis,
-}) => TextStyle(
-  fontFamily: theme.fontFamily,
-  fontSize: emphasis ? 12.5 : 11.5,
-  fontWeight: emphasis ? FontWeight.w600 : FontWeight.w400,
-  height: 1.2,
+}) => theme.caption.copyWith(
+  fontWeight: emphasis ? FontWeight.w500 : FontWeight.w400,
 );
 
-/// How wide node [node]'s label may get before it ellipsises.
-double knowledgeGraphLabelMaxWidth(
+/// How wide a name gets before it wraps, at the default text size.
+const knowledgeGraphLabelMaxWidth = 150.0;
+
+TextPainter _layOutLabel(
+  String text,
+  TextStyle style,
+  TextAlign align,
+  TextScaler textScaler,
+  TextDirection textDirection,
+) => TextPainter(
+  text: TextSpan(text: text, style: style),
+  textDirection: textDirection,
+  textScaler: textScaler,
+  textAlign: align,
+  textWidthBasis: TextWidthBasis.longestLine,
+  maxLines: 2,
+  ellipsis: '…',
+)..layout(maxWidth: textScaler.scale(knowledgeGraphLabelMaxWidth));
+
+/// The room each node's name needs. Every name is measured as the active
+/// one, the widest, so that selecting it moves nothing.
+List<Size> knowledgeGraphLabelSizes(
   KnowledgeGraphScene scene,
-  int node, {
-  required bool emphasis,
-}) => emphasis
-    ? 280
-    : (scene.nodes[node].distance ?? 9) <= 1
-    ? 210
-    : 170;
+  WayfinderReaderThemeData theme,
+  TextScaler textScaler,
+  TextDirection textDirection,
+) {
+  final style = knowledgeGraphLabelStyle(theme, emphasis: true);
+  return [
+    for (final node in scene.nodes)
+      () {
+        final painter = _layOutLabel(
+          node.title,
+          style,
+          TextAlign.left,
+          textScaler,
+          textDirection,
+        );
+        final size = painter.size;
+        painter.dispose();
+        return size;
+      }(),
+  ];
+}
+
+/// How a name is drawn. The active node's is emphasised, and so are those at
+/// the other end of its lines, in a lighter weight.
+enum KnowledgeGraphLabelTone { quiet, linked, active }
 
 /// Laid-out label text, kept across frames.
 final class KnowledgeGraphLabelCache {
-  final _painters = <int, TextPainter>{};
+  final _painters =
+      <(int, KnowledgeGraphLabelTone, KnowledgeGraphNameSide), TextPainter>{};
 
   TextPainter get(
-    int key,
+    int node,
     String text,
-    TextStyle style,
-    double maxWidth,
+    KnowledgeGraphLabelTone tone,
+    KnowledgeGraphNameSide side,
+    WayfinderReaderThemeData theme,
     TextScaler textScaler,
     TextDirection textDirection,
   ) => _painters.putIfAbsent(
-    key,
-    () => TextPainter(
-      text: TextSpan(text: text, style: style),
-      textDirection: textDirection,
-      textScaler: textScaler,
-      maxLines: 1,
-      ellipsis: '…',
-    )..layout(maxWidth: maxWidth),
+    (node, tone, side),
+    () => _layOutLabel(
+      text,
+      knowledgeGraphLabelStyle(
+        theme,
+        emphasis: tone == KnowledgeGraphLabelTone.active,
+      ).copyWith(
+        color: tone == KnowledgeGraphLabelTone.quiet
+            ? theme.mutedForeground
+            : theme.foreground,
+      ),
+      switch (side) {
+        KnowledgeGraphNameSide.left => TextAlign.right,
+        KnowledgeGraphNameSide.right => TextAlign.left,
+        _ => TextAlign.center,
+      },
+      textScaler,
+      textDirection,
+    ),
   );
 
   void clear() {
@@ -124,14 +183,17 @@ final class KnowledgeGraphPainter extends CustomPainter {
     required this.viewport,
     required this.hover,
     required this.labels,
-    required this.labelOrder,
-    required this.labelRank,
+    required this.names,
+    required this.showLegend,
     required this.palette,
     required this.theme,
     required this.textScaler,
     required this.textDirection,
     required this.activeIndex,
+    required this.openIndex,
+    required this.showsFocus,
     required this.attention,
+    required this.brokenLinks,
     required this.words,
     required this.onSelect,
     required this.onOpen,
@@ -141,260 +203,301 @@ final class KnowledgeGraphPainter extends CustomPainter {
   final KnowledgeGraphViewport viewport;
   final ValueNotifier<KnowledgeGraphHover?> hover;
   final KnowledgeGraphLabelCache labels;
-  final List<int> labelOrder;
 
-  /// Each node's place in [labelOrder].
-  final List<int> labelRank;
+  /// The side of each name at the zoom last settled on.
+  final KnowledgeGraphNames names;
+
+  /// Whether links in text are dashed, as the legend explains.
+  final bool showLegend;
   final KnowledgeTypePalette palette;
   final WayfinderReaderThemeData theme;
   final TextScaler textScaler;
   final TextDirection textDirection;
+
+  /// The selected node.
   final int? activeIndex;
+
+  /// The node of the open document, ringed.
+  final int? openIndex;
+
+  /// Whether the selected node shows keyboard focus.
+  final bool showsFocus;
 
   /// What each node's attention dot stands for, or null for no dot.
   final List<KnowledgeSeverity?> attention;
+
+  /// How many broken links each node has.
+  final List<int> brokenLinks;
 
   /// What the semantics announce.
   final KnowledgeGraphLabels words;
   final ValueChanged<String> onSelect;
   final ValueChanged<String> onOpen;
 
-  Offset _at(int node) => Offset(
-    scene.x(node) * viewport.scale + viewport.pan.dx,
-    scene.y(node) * viewport.scale + viewport.pan.dy,
-  );
+  Offset _at(int node) => viewport.at(scene, node);
 
-  /// The hovered node with its neighbours, or a hovered link's two ends.
-  Set<int>? _highlighted() {
-    final current = hover.value;
-    if (current == null) return null;
-    if (current.node case final node?) return {node, ...scene.neighbours(node)};
-    final link = scene.links[current.link!];
-    return {link.source, link.target};
-  }
+  /// How far lines and names stay from the middle of [node]: its dot, or the
+  /// ring around it.
+  double _edge(int node, double radius) => node == activeIndex && showsFocus
+      ? radius + knowledgeGraphRingGap + knowledgeGraphFocusRingWidth / 2
+      : node == openIndex
+      ? radius + knowledgeGraphRingGap + knowledgeGraphRingWidth / 2
+      : radius;
 
   @override
   void paint(Canvas canvas, Size size) {
-    final scale = viewport.scale;
-    final highlighted = _highlighted();
-    final hoveredLink = hover.value?.link;
-    final whole = scene.query.scope == KnowledgeGraphScope.whole;
     final screen = (Offset.zero & size).inflate(40);
     final positions = [for (var i = 0; i < scene.nodes.length; i++) _at(i)];
     final radii = [
       for (var i = 0; i < scene.nodes.length; i++)
-        knowledgeGraphNodeRadius(scene, i, scale),
+        knowledgeGraphNodeRadius(scene, i, viewport.scale),
     ];
+    final edges = [for (final (i, r) in radii.indexed) _edge(i, r)];
+    // One node stands out at a time, with its lines and the nodes at their
+    // other end: the one under the pointer, else the selected one. Pointing at
+    // a line makes that line and its two ends stand out instead.
+    final hoveredLink = hover.value?.link;
+    final hoveredNode = hover.value?.node;
+    final active = hoveredLink == null ? hoveredNode ?? activeIndex : null;
+    final standing = {
+      if (hoveredLink != null) ...[
+        scene.links[hoveredLink].source,
+        scene.links[hoveredLink].target,
+      ],
+      if (active != null) ...[active, ...scene.neighbours(active)],
+    };
 
-    // Lines, batched by style and emphasis into a few paths.
-    final solid = [Path(), Path(), Path()]; // normal, dim, strong
-    final dashed = [Path(), Path(), Path()];
-    final arrows = [Path(), Path(), Path()];
-    final arrowSize = (5.5 * scale.clamp(0.6, 1.4)).toDouble();
+    final quietSolid = Path(), quietDashed = Path();
+    final strongSolid = Path(), strongDashed = Path(), arrows = Path();
     for (final (l, link) in scene.links.indexed) {
       final a = positions[link.source], b = positions[link.target];
-      if (!screen.contains(a) && !screen.contains(b)) {
-        final bounds = Rect.fromPoints(a, b);
-        if (!bounds.overlaps(screen)) continue;
-      }
+      if (!Rect.fromPoints(a, b).inflate(1).overlaps(screen)) continue;
       final strong =
           l == hoveredLink ||
-          (highlighted != null &&
-              hover.value?.node != null &&
-              (link.source == hover.value!.node ||
-                  link.target == hover.value!.node));
-      final emphasis = strong
-          ? 2
-          : highlighted != null
-          ? 1
-          : 0;
+          (active != null && (link.source == active || link.target == active));
       final delta = b - a;
       final length = delta.distance;
       if (length < 1) continue;
       final unit = delta / length;
-      final start = a + unit * (radii[link.source] + 1.5);
-      final end = b - unit * (radii[link.target] + 1.5);
-      if ((end - start).distance < 2) continue;
-      if (link.typed) {
-        solid[emphasis]
-          ..moveTo(start.dx, start.dy)
-          ..lineTo(end.dx, end.dy);
-      } else {
-        final path = dashed[emphasis];
-        final total = (end - start).distance;
-        for (var d = 0.0; d < total; d += 7) {
-          final from = start + unit * d;
-          final to = start + unit * math.min(d + 3.5, total);
-          path
-            ..moveTo(from.dx, from.dy)
-            ..lineTo(to.dx, to.dy);
+      var start = edges[link.source], end = length - edges[link.target];
+      if (strong) {
+        const reach = _arrowGap + _arrowLength;
+        if (end - start > reach) {
+          _arrow(arrows, a + unit * (end - _arrowGap), unit);
+          end -= reach;
+        }
+        if (link.backward && end - start > reach) {
+          _arrow(arrows, a + unit * (start + _arrowGap), -unit);
+          start += reach;
         }
       }
-      if (!whole || strong || scale > 0.9) {
-        _arrow(arrows[emphasis], end, unit, arrowSize);
-        if (link.backward) _arrow(arrows[emphasis], start, -unit, arrowSize);
-      }
-    }
-    final muted = theme.mutedForeground;
-    final lineAlpha = whole ? 0.17 : 0.5;
-    final lineColors = [
-      muted.withValues(alpha: lineAlpha),
-      muted.withValues(alpha: 0.08),
-      theme.foreground.withValues(alpha: 0.85),
-    ];
-    for (var e = 0; e < 3; e++) {
-      final stroke = Paint()
-        ..style = PaintingStyle.stroke
-        ..color = lineColors[e]
-        ..isAntiAlias = true;
-      canvas.drawPath(solid[e], stroke..strokeWidth = e == 2 ? 1.6 : 1.1);
-      canvas.drawPath(dashed[e], stroke..strokeWidth = e == 2 ? 1.3 : 0.9);
-      canvas.drawPath(
-        arrows[e],
-        Paint()
-          ..style = PaintingStyle.fill
-          ..color = lineColors[e],
-      );
-    }
-
-    // Nodes.
-    final background = theme.background;
-    for (var i = 0; i < scene.nodes.length; i++) {
-      final at = positions[i];
-      final r = radii[i];
-      if (!screen.contains(at)) continue;
-      final node = scene.nodes[i];
-      final dim = highlighted != null && !highlighted.contains(i);
-      final base = node.isConcept
-          ? palette.colorOf(node.type, theme.brightness, muted)
-          : muted;
-      final color = base.withValues(alpha: dim ? 0.18 : 1);
-      switch (node.kind) {
-        case KnowledgeGraphNodeKind.concept:
-          canvas.drawCircle(at, r, Paint()..color = color);
-        case KnowledgeGraphNodeKind.attachment:
-          canvas.drawRRect(
-            RRect.fromRectAndRadius(
-              Rect.fromCircle(center: at, radius: r),
-              Radius.circular(r * 0.4),
-            ),
-            Paint()..color = color.withValues(alpha: dim ? 0.15 : 0.7),
-          );
-        case KnowledgeGraphNodeKind.external:
-        case KnowledgeGraphNodeKind.unresolved:
-          canvas.drawCircle(at, r, Paint()..color = background);
-          canvas.drawCircle(
-            at,
-            r,
-            Paint()
-              ..style = PaintingStyle.stroke
-              ..strokeWidth = 1.2
-              ..color = color.withValues(alpha: dim ? 0.15 : 0.75),
-          );
-      }
-      if (i == scene.focus || i == activeIndex) {
-        canvas.drawCircle(
-          at,
-          r + 3.5,
-          Paint()
-            ..style = PaintingStyle.stroke
-            ..strokeWidth = 1.5
-            ..color = theme.foreground.withValues(alpha: dim ? 0.2 : 0.7),
-        );
-      }
-      if (attention[i] case final severity?) {
-        final dot = at + Offset(r * 0.75, -r * 0.75);
-        canvas.drawCircle(dot, 3.6, Paint()..color = background);
-        canvas.drawCircle(
-          dot,
-          2.6,
-          Paint()..color = theme.severityColor(severity),
-        );
-      }
-    }
-
-    // Labels: the focus and first ring always, the rest as zoom allows;
-    // a label never covers one placed before it. Labels that must show
-    // (focus, selection, hover) claim their space first.
-    final placed = <Rect>[];
-    final hoveredNode = hover.value?.node;
-    final zoomAlpha = knowledgeGraphZoomAlpha(scale);
-    bool mustShow(int i) =>
-        i == scene.focus ||
-        i == hoveredNode ||
-        i == activeIndex ||
-        (highlighted != null && highlighted.contains(i));
-    final ordered = [
-      ...labelOrder.where(mustShow),
-      ...labelOrder.where((i) => !mustShow(i)),
-    ];
-    for (final i in ordered) {
-      final at = positions[i];
-      if (!screen.contains(at)) continue;
-      final node = scene.nodes[i];
-      final must = mustShow(i);
-      final rank = labelRank[i];
-      double alpha;
-      if (must) {
-        alpha = 1;
-      } else if (whole
-          ? rank < knowledgeGraphAlwaysLabelled
-          : (node.distance ?? 9) <= 1) {
-        alpha = 1;
+      if (end <= start) continue;
+      if (link.typed || !showLegend) {
+        (strong ? strongSolid : quietSolid)
+          ..moveTo(a.dx + unit.dx * start, a.dy + unit.dy * start)
+          ..lineTo(a.dx + unit.dx * end, a.dy + unit.dy * end);
       } else {
-        alpha = zoomAlpha;
+        final path = strong ? strongDashed : quietDashed;
+        for (var d = start; d < end; d += 7) {
+          final to = math.min(d + 3.5, end);
+          path
+            ..moveTo(a.dx + unit.dx * d, a.dy + unit.dy * d)
+            ..lineTo(a.dx + unit.dx * to, a.dy + unit.dy * to);
+        }
       }
-      if (highlighted != null && !highlighted.contains(i)) alpha *= 0.3;
-      if (alpha < knowledgeGraphMinLabelAlpha) continue;
-      final tone = alpha > 0.85
-          ? 0
-          : alpha > 0.55
-          ? 1
-          : alpha > 0.3
-          ? 2
-          : 3;
-      final emphasis = i == scene.focus || i == activeIndex;
-      final near = (node.distance ?? 9) <= 1;
-      final foreground = emphasis || near || must;
-      final style = knowledgeGraphLabelStyle(theme, emphasis: emphasis)
-          .copyWith(
-            color: (foreground ? theme.foreground : muted).withValues(
-              alpha: const [0.92, 0.7, 0.45, 0.25][tone],
-            ),
-          );
-      final text = labels.get(
-        i * 16 + tone * 4 + (emphasis ? 2 : 0) + (foreground ? 1 : 0),
-        node.title,
-        style,
-        knowledgeGraphLabelMaxWidth(scene, i, emphasis: emphasis),
-        textScaler,
-        textDirection,
+    }
+    final quietLine = Paint()
+      ..style = PaintingStyle.stroke
+      ..strokeWidth = 1
+      ..color = theme.mutedForeground.withValues(
+        alpha: theme.mutedForeground.a * 0.7,
       );
-      final rect = Rect.fromLTWH(
-        at.dx - text.width / 2,
-        at.dy + radii[i] + 3,
-        text.width,
-        text.height,
-      );
-      if (placed.any((other) => other.overlaps(rect.inflate(1)))) {
-        if (!must || i != scene.focus && i != hoveredNode) continue;
+    final strongLine = Paint()
+      ..style = PaintingStyle.stroke
+      ..strokeWidth = 1.5
+      ..color = theme.foreground;
+    canvas
+      ..drawPath(quietSolid, quietLine)
+      ..drawPath(quietDashed, quietLine)
+      ..drawPath(strongSolid, strongLine)
+      ..drawPath(strongDashed, strongLine);
+
+    // The selected name last: it shows even where no side was free.
+    for (var i = 0; i < scene.nodes.length; i++) {
+      if (i != activeIndex) {
+        _name(
+          canvas,
+          screen,
+          i,
+          positions[i],
+          radii[i],
+          edges[i],
+          active,
+          standing,
+        );
       }
-      placed.add(rect);
-      // A soft halo keeps labels readable over lines.
-      canvas.drawRRect(
-        RRect.fromRectAndRadius(
-          rect.inflate(knowledgeGraphLabelHalo),
-          const Radius.circular(3),
-        ),
-        Paint()..color = background.withValues(alpha: 0.72 * alpha),
+    }
+    if (activeIndex case final i?) {
+      _name(
+        canvas,
+        screen,
+        i,
+        positions[i],
+        radii[i],
+        edges[i],
+        active,
+        standing,
       );
-      text.paint(canvas, rect.topLeft);
+    }
+
+    canvas.drawPath(arrows, Paint()..color = theme.foreground);
+
+    for (var i = 0; i < scene.nodes.length; i++) {
+      if (!screen.contains(positions[i])) continue;
+      _dot(
+        canvas,
+        i,
+        positions[i],
+        radii[i],
+        stands: standing.contains(i),
+        active: i == active,
+      );
     }
   }
 
-  static void _arrow(Path path, Offset tip, Offset unit, double size) {
-    final back = tip - unit * size;
-    final normal = Offset(-unit.dy, unit.dx) * (size * 0.5);
+  void _name(
+    Canvas canvas,
+    Rect screen,
+    int i,
+    Offset at,
+    double radius,
+    double edge,
+    int? active,
+    Set<int> standing,
+  ) {
+    // The card of the node under the pointer has its title.
+    if (!screen.contains(at) || i == hover.value?.node) return;
+    final side = i == activeIndex ? names.forcedSideOf(i) : names.sideOf(i);
+    if (side == null) return;
+    final text = labels.get(
+      i,
+      scene.nodes[i].title,
+      i == active
+          ? KnowledgeGraphLabelTone.active
+          : standing.contains(i)
+          ? KnowledgeGraphLabelTone.linked
+          : KnowledgeGraphLabelTone.quiet,
+      side,
+      theme,
+      textScaler,
+      textDirection,
+    );
+    final box = knowledgeGraphNameBox(at, edge, text.size, side);
+    // The background reaches the dot, so no piece of a line shows between.
+    final background = switch (side) {
+      KnowledgeGraphNameSide.below => Rect.fromLTRB(
+        box.left,
+        at.dy + radius,
+        box.right,
+        box.bottom,
+      ),
+      KnowledgeGraphNameSide.above => Rect.fromLTRB(
+        box.left,
+        box.top,
+        box.right,
+        at.dy - radius,
+      ),
+      KnowledgeGraphNameSide.right => Rect.fromLTRB(
+        at.dx + radius,
+        box.top,
+        box.right,
+        box.bottom,
+      ),
+      KnowledgeGraphNameSide.left => Rect.fromLTRB(
+        box.left,
+        box.top,
+        at.dx - radius,
+        box.bottom,
+      ),
+    };
+    canvas.drawRect(background, Paint()..color = theme.background);
+    text.paint(canvas, box.topLeft.translate(knowledgeGraphNamePadding, 0));
+  }
+
+  void _dot(
+    Canvas canvas,
+    int i,
+    Offset at,
+    double r, {
+    required bool stands,
+    required bool active,
+  }) {
+    final node = scene.nodes[i];
+    final plain = stands ? theme.foreground : theme.mutedForeground;
+    final fill = Paint()
+      ..color = node.isConcept
+          ? palette.colorOf(node.type, theme.brightness, plain)
+          : plain;
+    switch (node.kind) {
+      case KnowledgeGraphNodeKind.concept:
+        canvas.drawCircle(at, r, fill);
+      case KnowledgeGraphNodeKind.attachment:
+        canvas.drawRRect(
+          RRect.fromRectAndRadius(
+            Rect.fromCircle(center: at, radius: r),
+            Radius.circular(r * 0.4),
+          ),
+          fill,
+        );
+      case KnowledgeGraphNodeKind.external:
+      case KnowledgeGraphNodeKind.unresolved:
+        canvas
+          ..drawCircle(at, r, Paint()..color = theme.background)
+          ..drawCircle(
+            at,
+            r,
+            fill
+              ..style = PaintingStyle.stroke
+              ..strokeWidth = 1.2,
+          );
+    }
+    final focused = i == activeIndex && showsFocus;
+    if (focused || i == openIndex) {
+      canvas.drawCircle(
+        at,
+        r + knowledgeGraphRingGap,
+        Paint()
+          ..style = PaintingStyle.stroke
+          ..strokeWidth = focused
+              ? knowledgeGraphFocusRingWidth
+              : knowledgeGraphRingWidth
+          ..color = focused
+              ? theme.focusRing
+              : active
+              ? theme.foreground
+              : theme.mutedForeground,
+      );
+    }
+    final severity =
+        attention[i] ?? (brokenLinks[i] > 0 ? KnowledgeSeverity.error : null);
+    if (severity != null) {
+      final corner = r * math.sqrt1_2 + 1.5;
+      final mark = at + Offset(corner, -corner);
+      canvas
+        ..drawCircle(mark, 4.5, Paint()..color = theme.background)
+        ..drawCircle(mark, 3, Paint()..color = theme.severityColor(severity));
+    }
+  }
+
+  static const _arrowLength = 8.0;
+  static const _arrowWidth = 7.0;
+
+  /// From an arrow's tip to the dot or its ring.
+  static const _arrowGap = 3.0;
+
+  static void _arrow(Path path, Offset tip, Offset unit) {
+    final back = tip - unit * _arrowLength;
+    final normal = Offset(-unit.dy, unit.dx) * (_arrowWidth / 2);
     path
       ..moveTo(tip.dx, tip.dy)
       ..lineTo(back.dx + normal.dx, back.dy + normal.dy)
@@ -405,20 +508,17 @@ final class KnowledgeGraphPainter extends CustomPainter {
   @override
   bool shouldRepaint(KnowledgeGraphPainter old) =>
       !identical(old.scene, scene) ||
+      !identical(old.names, names) ||
+      old.showLegend != showLegend ||
       old.theme != theme ||
       old.activeIndex != activeIndex ||
+      old.openIndex != openIndex ||
+      old.showsFocus != showsFocus ||
       old.palette != palette ||
       old.textScaler != textScaler ||
       old.textDirection != textDirection ||
-      !_sameList(old.attention, attention);
-
-  static bool _sameList(List<Object?> a, List<Object?> b) {
-    if (a.length != b.length) return false;
-    for (var i = 0; i < a.length; i++) {
-      if (a[i] != b[i]) return false;
-    }
-    return true;
-  }
+      !listEquals(old.attention, attention) ||
+      !listEquals(old.brokenLinks, brokenLinks);
 
   @override
   SemanticsBuilderCallback get semanticsBuilder => (size) {
@@ -442,6 +542,7 @@ final class KnowledgeGraphPainter extends CustomPainter {
                 if (i == scene.focus) words.focus,
                 if (attention[i] case final severity?)
                   words.hasFindings(severity),
+                if (brokenLinks[i] > 0) words.brokenLinks(brokenLinks[i]),
               ].join(', '),
               button: true,
               selected: i == activeIndex,

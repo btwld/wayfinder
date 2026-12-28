@@ -3,6 +3,7 @@ import 'dart:ui' as ui;
 
 import 'package:flutter/widgets.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:wayfinder_flutter/src/graph/knowledge_graph_names.dart';
 import 'package:wayfinder_flutter/src/graph/knowledge_graph_painter.dart';
 import 'package:wayfinder_flutter/wayfinder_flutter.dart';
 
@@ -49,14 +50,24 @@ void main() {
     viewport: viewport,
     hover: hover,
     labels: cache,
-    labelOrder: const [0],
-    labelRank: const [0],
+    names: KnowledgeGraphNames(
+      dots: const [Offset(150, 100)],
+      radii: const [4],
+      sizes: const [Size(60, 16)],
+      lines: const [],
+      frame: const Rect.fromLTWH(0, 0, 300, 180),
+      order: const [0],
+    ),
+    showLegend: true,
     palette: KnowledgeTypePalette.of(const []),
     theme: const WayfinderReaderThemeData.dark(),
     textScaler: textScaler,
     textDirection: direction,
     activeIndex: null,
+    openIndex: null,
+    showsFocus: false,
     attention: const [null],
+    brokenLinks: const [0],
     words: const KnowledgeGraphLabels(),
     onSelect: (_) {},
     onOpen: (_) {},

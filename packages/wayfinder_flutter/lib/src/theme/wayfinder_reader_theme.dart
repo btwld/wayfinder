@@ -3,6 +3,7 @@ import 'package:flutter/widgets.dart';
 import '../model/knowledge_severity.dart';
 
 const _captionStyle = TextStyle(fontSize: 12, height: 16 / 12);
+const _bodyStyle = TextStyle(fontSize: 13, height: 20 / 13);
 const _smallRadius = Radius.circular(6);
 const _mediumRadius = Radius.circular(8);
 
@@ -25,16 +26,19 @@ final class WayfinderReaderThemeData {
     required this.border,
     required this.error,
     required this.warning,
+    Color? focusRing,
     this.fontFamily,
     this.captionStyle = _captionStyle,
+    this.bodyStyle = _bodyStyle,
     this.smallRadius = _smallRadius,
     this.mediumRadius = _mediumRadius,
-  });
+  }) : focusRing = focusRing ?? foreground;
 
   /// The default dark theme.
   const WayfinderReaderThemeData.dark({
     this.fontFamily,
     this.captionStyle = _captionStyle,
+    this.bodyStyle = _bodyStyle,
     this.smallRadius = _smallRadius,
     this.mediumRadius = _mediumRadius,
   }) : brightness = Brightness.dark,
@@ -45,12 +49,14 @@ final class WayfinderReaderThemeData {
        popoverForeground = const Color(0xFFFAFAFA),
        border = const Color(0x1AFFFFFF),
        error = const Color(0xFFFF6467),
-       warning = const Color(0xFFFBBF24);
+       warning = const Color(0xFFFBBF24),
+       focusRing = const Color(0xFFFAFAFA);
 
   /// The default light theme.
   const WayfinderReaderThemeData.light({
     this.fontFamily,
     this.captionStyle = _captionStyle,
+    this.bodyStyle = _bodyStyle,
     this.smallRadius = _smallRadius,
     this.mediumRadius = _mediumRadius,
   }) : brightness = Brightness.light,
@@ -61,7 +67,8 @@ final class WayfinderReaderThemeData {
        popoverForeground = const Color(0xFF0A0A0A),
        border = const Color(0xFFE5E5E5),
        error = const Color(0xFFE7000B),
-       warning = const Color(0xFFB45309);
+       warning = const Color(0xFFB45309),
+       focusRing = const Color(0xFF0A0A0A);
 
   /// Whether the colours are for a light or a dark surface.
   final Brightness brightness;
@@ -90,11 +97,17 @@ final class WayfinderReaderThemeData {
   /// The colour of warnings.
   final Color warning;
 
+  /// The ring around what has keyboard focus; [foreground] unless given.
+  final Color focusRing;
+
   /// The family of text drawn on a canvas, or null for the platform's.
   final String? fontFamily;
 
   /// The smallest text step, colour aside.
   final TextStyle captionStyle;
+
+  /// The title of a card, colour and weight aside.
+  final TextStyle bodyStyle;
 
   /// The corners of small floating cards.
   final Radius smallRadius;
@@ -128,8 +141,10 @@ final class WayfinderReaderThemeData {
     Color? border,
     Color? error,
     Color? warning,
+    Color? focusRing,
     String? fontFamily,
     TextStyle? captionStyle,
+    TextStyle? bodyStyle,
     Radius? smallRadius,
     Radius? mediumRadius,
   }) => WayfinderReaderThemeData(
@@ -142,8 +157,10 @@ final class WayfinderReaderThemeData {
     border: border ?? this.border,
     error: error ?? this.error,
     warning: warning ?? this.warning,
+    focusRing: focusRing ?? this.focusRing,
     fontFamily: fontFamily ?? this.fontFamily,
     captionStyle: captionStyle ?? this.captionStyle,
+    bodyStyle: bodyStyle ?? this.bodyStyle,
     smallRadius: smallRadius ?? this.smallRadius,
     mediumRadius: mediumRadius ?? this.mediumRadius,
   );
@@ -160,8 +177,10 @@ final class WayfinderReaderThemeData {
       other.border == border &&
       other.error == error &&
       other.warning == warning &&
+      other.focusRing == focusRing &&
       other.fontFamily == fontFamily &&
       other.captionStyle == captionStyle &&
+      other.bodyStyle == bodyStyle &&
       other.smallRadius == smallRadius &&
       other.mediumRadius == mediumRadius;
 
@@ -176,8 +195,10 @@ final class WayfinderReaderThemeData {
     border,
     error,
     warning,
+    focusRing,
     fontFamily,
     captionStyle,
+    bodyStyle,
     smallRadius,
     mediumRadius,
   );
