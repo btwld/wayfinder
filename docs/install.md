@@ -82,6 +82,14 @@ It also copies them to `~/.agents/skills`, read by Codex and other Agent Skills
 clients. Set `WAYFINDER_SKILLS` to `claude`, `agents` or `none` to narrow or
 skip this. Wayfinder replaces only skill copies it installed.
 
+The native server also offers these skills over
+[MCP Skills](../packages/wayfinder_cli/README.md#skills-over-mcp).
+If your host supports the extension, connect it to `wayfinder mcp` and review
+the skills from that server in the host. `WAYFINDER_SKILLS=none` skips local
+installation and leaves the bundled MCP catalog available. If your host
+only shows tools, keep using the local skill family. Restart the server after
+updating Wayfinder to pick up new instructions.
+
 ```sh
 wayfinder skills status
 wayfinder skills install --agent=agents

@@ -1,6 +1,6 @@
 ---
 name: create-profile
-description: Create, revise, or maintain a wayfinder Profile package for OKF knowledge bundles. Grounds in the author's corpus, asks first what a machine must enforce and what is judgment, writes the package's rules with tests and its agent skill, proves both against a synthetic Git source, releases it, and keeps it current. Use for /create-profile, "make a Profile for our bundles", "turn our conventions into a Profile", or changing an existing Profile's rules or judgment.
+description: Design, revise and test a Wayfinder Profile package and its judgment skill. Use on request to turn team conventions into enforceable rules, review guidance or a format 3 migration.
 disable-model-invocation: true
 ---
 
@@ -9,6 +9,12 @@ disable-model-invocation: true
 Turn author-ratified conventions into `wayfinder-profile.json` (machine rules)
 and `skill/` (contextual judgment). Both extend OKF without redefining it. Write
 for an engine and an agent that never saw this conversation.
+
+Distinguish editing the package from selecting a released Profile in a
+consumer. Keep changes to the requested package. Wayfinder MCP can inspect
+configured bundles and validate them. Package edits, fixture repositories
+and `wayfinder get` need separate local access. Report an untested draft
+when only inspection is possible.
 
 ## 1. Ground in the author's corpus
 
@@ -26,8 +32,8 @@ pattern in the corpus is a candidate answer, never a ratified one.
 
 ## 2. Interview the author
 
-Ask first what a machine must enforce and what is judgment. That answer can
-be the whole Profile. Then offer the checklist questions, in any order, and
+Start with decisions the author already approved. Clarify what a machine
+must enforce and what is judgment. That answer can be the whole Profile. Then offer the checklist questions, in any order, and
 ask only the ones the author wants to answer. For each question, show your
 draft answer and its evidence, and ask the author to ratify, correct, or
 reject it. Never write an answer the author has not ratified. "The Profile
@@ -74,7 +80,8 @@ lists every field, the subject facts, and the package layout.
   to `docs#<rule-id>`.
 - When the Profile has judgment answers, write `skill/SKILL.md` with `name`
   equal to the Profile id. Agent Skills requires the name to match the
-  installed directory, and `get` installs the skill as `.claude/skills/<id>/`.
+  installed directory. `get` installs the skill under both
+  `.claude/skills/<id>/` and `.agents/skills/<id>/`.
 - Give the skill a review map: one check per judgment answer, each with an
   id, a force (required, recommended, or permitted), and a link to the
   guidance it judges. The generic assessment flow reads it. One table row
@@ -98,13 +105,13 @@ lists every field, the subject facts, and the package layout.
 A package that was never resolved and validated is a draft. In a scratch
 directory:
 
-1. Commit the package directory, with `skill/`, into a new Git repository.
+1. Commit the package and any `skill/` in a disposable local Git repository.
 2. Create a project whose `wayfinder.json` points at that repository by
    absolute path, with `ref` set to the commit, and create the empty bundle
    directory it applies to. Run `wayfinder get`. It
-   parses the package, runs every rule's `tests`, and installs the skill.
-   Check that `.claude/skills/<id>/SKILL.md` exists.
-   For self-hosting projects, see [source resolution](../../docs/wayfinder-configuration.md)
+   parses the package and runs the rules' `tests`. If a skill is declared,
+   check the installed `SKILL.md` under both agent directories.
+   For self-hosting projects, see [source resolution](https://github.com/btwld/wayfinder/blob/main/docs/wayfinder-configuration.md)
    for committed reads with `"git": "."`; commit edits before `get` and use
    `upgrade` to move an existing pin.
 3. Write a small valid sample bundle that uses the Profile's vocabulary. Run
@@ -117,10 +124,10 @@ directory:
    `--fix` on the fixture when the rule under test is not the generated-file
    rule. A change OKF itself rejects blocks every Profile rule, so keep each
    fixture valid OKF.
-5. Plant one judgment defect in a copy of the sample, such as a concept
-   that fails a required review-map check. Give a fresh agent, with no
-   context from this session, only the generic wayfinder skills and the
-   installed Profile skill, and ask it to assess the bundle. It must report
+5. For a Profile with judgment checks, plant one defect in a copy of the sample, such as a concept
+   that fails a required review-map check. When independent testing is
+   available and authorized, give a fresh agent only the generic Wayfinder
+   skills and installed Profile skill and ask it to assess that copy. It must report
    the defect with the right check id. If it misses the defect or cites the
    wrong check, the skill is unclear. Fix the skill and run this step again.
 
@@ -128,8 +135,10 @@ directory:
 
 Add a `CHANGELOG.md` entry for the release: what changed, which rule ids were
 added, changed, or removed, and the migration impact on bundles that passed
-the previous release. Then tag the commit. Projects move with
-`wayfinder upgrade`. Never change a published release in place.
+the previous release. Tag or publish only when authorized.
+For a pinned ref, consumers must first select the new revision. Refresh the
+lock and installed skills with `wayfinder upgrade` during that migration.
+Never change a published release in place.
 
 A revision that changes a rule's meaning or removes a rule id is a breaking
 change for projects that pass today. Say so in the changelog and in the
@@ -140,4 +149,4 @@ release name if the author's scheme marks breaking changes.
 For rule/vocabulary changes or recurring uncovered judgments, re-interview only
 affected questions. Compare every skill vocabulary table and cited rule with the
 package: withdrawn guidance can still produce files that validate. Repeat the
-proof and release with a new `release` and migration changelog.
+proof and prepare a new `release` and migration changelog.

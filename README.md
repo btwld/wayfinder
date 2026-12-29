@@ -58,8 +58,10 @@ bundle path in the commands above. See [examples](examples/README.md).
 
 ## Use with coding agents
 
-Install the [skill family](skills/README.md) together. Authoring and retrieval
-load as needed; adoption, assessment and Profile creation are explicitly invoked.
+The native MCP server offers the [five Wayfinder skills](skills/README.md)
+on demand to clients supporting MCP Skills. Other clients can use the plugin
+or installed skill family. Request adoption, assessment and Profile creation
+explicitly.
 `wayfinder get` installs each Profile's skill into the project, pinned to its lock;
 commit those skill directories with the lock.
 

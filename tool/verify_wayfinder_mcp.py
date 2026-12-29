@@ -1,5 +1,6 @@
 """Check a relocated Wayfinder MCP server with real embeddings and JSON-RPC stdio."""
 import argparse
+import hashlib
 import json
 import os
 from pathlib import Path
@@ -44,7 +45,7 @@ class Session:
         self.process.stdin.write(json.dumps({"jsonrpc": "2.0", **message}) + "\n")
         self.process.stdin.flush()
 
-    def request(self, method, params):
+    def request(self, method, params, *, error_code=None):
         self.progress = []
         token = params.get("_meta", {}).get("progressToken")
         self.next_id += 1
@@ -64,6 +65,9 @@ class Session:
                     self.progress.append(event)
                 continue
             assert message["id"] == self.next_id, message
+            if error_code is not None:
+                assert message.get("error", {}).get("code") == error_code, message
+                return
             assert "error" not in message, message
             return message["result"]
 
@@ -74,6 +78,7 @@ class Session:
         })
         assert result["serverInfo"]["name"] == "wayfinder"
         self.send({"method": "notifications/initialized"})
+        return result["capabilities"]
 
     def tool(self, name, arguments=None, error=False, token=None):
         params = {"name": name, "arguments": arguments or {}}
@@ -104,6 +109,63 @@ class Session:
                 raise message
             assert message.get("jsonrpc") == "2.0", message
             assert message.get("method") != "notifications/progress", message
+
+
+def verify_skills(server, skills):
+    """Use the stateless lifecycle and verify every byte of the shipped catalog."""
+    meta = {
+        "io.modelcontextprotocol/protocolVersion": "2026-07-28",
+        "io.modelcontextprotocol/clientInfo": {"name": "wayfinder-check", "version": "1"},
+        "io.modelcontextprotocol/clientCapabilities": {},
+    }
+
+    def request(method, **params):
+        result = server.request(method, {"_meta": meta, **params})
+        assert result["resultType"] == "complete"
+        if method != "server/discover":
+            assert result["ttlMs"] >= 0 and result["cacheScope"] in ("private", "public")
+        return result
+
+    capabilities = request("server/discover")["capabilities"]
+    assert "resources" in capabilities
+    assert capabilities["extensions"]["io.modelcontextprotocol/skills"] == {}
+    expected = {path.parent.name for path in skills.glob("*/SKILL.md")}
+    entries = request("skills/list")["skills"]
+    assert len(entries) == len(expected) == 5
+    assert {e["frontmatter"]["name"] for e in entries} == expected
+    listings = {r["uri"]: r for r in request("resources/list")["resources"]}
+    for entry in entries:
+        name = entry["frontmatter"]["name"]
+        uri = entry["uri"]
+        assert uri == f"skill://wayfinder/{name}/SKILL.md"
+        assert request("skills/get", uri=uri)["skill"] == entry
+        explicit = name in {"adopt-knowledge-bundle", "assess-knowledge-bundle", "create-profile"}
+        assert entry["frontmatter"].get("disable-model-invocation", False) is explicit
+        assert listings[uri]["name"] == name
+        assert listings[uri]["description"] == entry["frontmatter"]["description"]
+        assert listings[uri]["mimeType"] == "text/markdown"
+        files = {f"skill://wayfinder/{p.relative_to(skills).as_posix()}": p
+                 for p in (skills / name).rglob("*") if p.is_file()}
+        for resource in entry["resources"]:
+            key = resource["uri"]
+            data = files.pop(key).read_bytes()
+            assert resource["size"] == len(data)
+            assert resource["digest"] == "sha256:" + hashlib.sha256(data).hexdigest()
+            content, = request("resources/read", uri=key)["contents"]
+            assert content["uri"] == key and content["text"].encode() == data
+            listings.pop(key)
+        assert not files, files
+    assert not listings, listings
+    for method, uri in (
+        ("skills/get", "skill://wayfinder/use-wayfinder/references/operations.md"),
+        ("skills/get", "skill://wayfinder/unknown/SKILL.md"),
+        ("resources/read", "skill://wayfinder/use-wayfinder/../README.md"),
+        ("resources/read", "skill://wayfinder/use-wayfinder/%2e%2e/README.md"),
+        ("resources/read", "skill://wayfinder/use-wayfinder/private.md"),
+        ("resources/read", skills.as_uri()),
+    ):
+        server.request(method, {"_meta": meta, "uri": uri}, error_code=-32602)
+    server.request("skills/list", {"_meta": meta, "cursor": "unknown"}, error_code=-32602)
 
 
 def main():
@@ -138,9 +200,38 @@ def main():
         model = app / "models/embedding.gguf"
         hidden = model.with_suffix(".hidden")
         model.rename(hidden)
+        # An incomplete installation still exposes the five tools. A lookalike
+        # project skill must never stand in for a missing runtime file.
+        skill = app / "skills/use-wayfinder/SKILL.md"
+        local_skill = cwd / "skills/use-wayfinder/SKILL.md"
+        local_skill.parent.mkdir(parents=True)
+        skill.rename(local_skill)
+        server = Session(binary, None, cwd, env)
+        try:
+            caps = check("incomplete-skills-fallback", server.initialize)
+            assert "resources" not in caps
+            assert "io.modelcontextprotocol/skills" not in caps.get("extensions", {})
+            assert {t["name"] for t in server.request("tools/list", {})["tools"]} == {
+                "validate", "index", "search", "graph", "query",
+            }
+        finally:
+            server.close()
+            local_skill.rename(skill)
+
+        # Inject an unlisted file to prove the catalog only serves shipped paths.
+        (skill.parent / "private.md").write_text("unlisted", encoding="utf-8")
+        server = Session(binary, None, cwd, env)
+        try:
+            check("bundled-skills-without-model",
+                  lambda: verify_skills(server, workspace / "skills"))
+        finally:
+            server.close()
+
         server = Session(binary, corpus, cwd, env)
         try:
             check("initialize-without-model", server.initialize)
+            resources = server.request("resources/list", {})["resources"]
+            assert any(r["uri"] == "skill://wayfinder/use-wayfinder/SKILL.md" for r in resources)
             listing = check("list-tools", lambda: server.request("tools/list", {}))
             assert {t["name"] for t in listing["tools"]} == {
                 "validate", "index", "search", "graph", "query",

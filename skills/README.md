@@ -11,7 +11,13 @@ OKF/CLI mechanics; a Profile's installed skill owns its conventions and judgment
 | [use-wayfinder](use-wayfinder/SKILL.md) | model | Discover, verify, index, validate and explore knowledge; delegates writes. |
 | [create-profile](create-profile/SKILL.md) | user | Elicit, write, prove and maintain Profile rules and judgment. |
 
-Install the family together: sibling references make partial copies incomplete.
+The native server exposes this family through the
+[MCP Skills extension](../packages/wayfinder_cli/README.md#skills-over-mcp).
+Clients load approved skills and their references on demand. Keep local
+copies together for clients without that extension. When adding a file to
+a skill, include it in the [server catalog](../packages/wayfinder_cli/lib/src/mcp_skills.dart)
+and run the relocated MCP check. Never add a project's skills to that catalog.
+
 The [installation guide](../docs/install.md) covers plugin/skill installation,
 updates, MCP and startup hooks. Startup does no indexing. Default MCP discovers
 configured project bundles; explicit launches restrict it to one. Wayfinder MCP

@@ -1,6 +1,6 @@
 ---
 name: author-knowledge-bundle
-description: Create, edit, move, deprecate, or mirror content in an OKF knowledge bundle that a project's wayfinder.json binds to a Profile, at knowledge/ by default. Use before any write under the bundle, including creating a directory there, when asked to review bundle changes or produce a Profile Review Report, or when another skill needs the bundle's conventions.
+description: Write or review changes to OKF concepts, indexes and logs in a Wayfinder bundle. Use for edits, moves, retirement and scoped Profile Review under the selected project binding.
 ---
 
 # Authoring the knowledge bundle
@@ -20,11 +20,12 @@ one bundle's binding to a sibling bundle or to a subdirectory.
 
 ## Load the Profile chain
 
-Before writing, find the Profiles that govern the bundle:
-
-```bash
-wayfinder validate knowledge --output json | jq -r '.profile.chain[].id'
-```
+Use the matching MCP `validate` result or
+`wayfinder validate <bundle> --output json`. In project results select the
+entry by `bundles[].path`, even if several have the same name. Read
+`profile.chain[].id`, the gate and diagnostics before writing. Wayfinder
+MCP provides evidence and guidance. Edits require separate authorized
+workspace tools. With MCP alone, propose the change and name missing access.
 
 The chain is root first. It is present whenever a Profile was selected,
 including when OKF fails and the Profile state is `BLOCKED BY OKF`, so you
@@ -32,7 +33,9 @@ can load the Profile skills before you repair an OKF error. For each id,
 read `.claude/skills/<id>/SKILL.md`, or
 `.agents/skills/<id>/SKILL.md` when only that copy exists, in chain order. A
 later Profile adds to an earlier one and never relaxes it. Follow each skill's
-routing for the write at hand.
+routing for the write at hand. Installed Profile skills live in the project,
+outside the generic MCP catalog. When a required skill is inaccessible,
+report the gap and withhold judgments that depend on it.
 
 Read `profile.state` for the assessment state: without a chain, it can be
 `NOT ASSESSED` or `BLOCKED BY OKF` when OKF fails without a selected Profile.
@@ -41,9 +44,9 @@ Never guess a Profile or its rules. Diagnose:
 | Diagnostic | Action |
 | --- | --- |
 | `config-missing`, `bundle-unbound`, `config-invalid` | Report unusable binding; contextual review cannot run. |
-| `profile-unresolved` | During authorized authoring, run `get` and include lock/skills; otherwise report. Validation never fetches. |
+| `profile-unresolved` | When setup is authorized, run `get` and include lock and skills. Otherwise report the missing resolution. Validation never fetches. |
 | `profile-invalid`, `profile-unsupported`, `profile-timeout`, `profile-composition` | No rule ran. Report; unsupported needs a matching engine or package migration, composition may need project additions repaired, invalid/timeout needs the Profile author. |
-| `profile-skill-stale`, missing installed skill from a package shipping one | Run `get` to install the locked skill; never edit installed copies. |
+| `profile-skill-stale`, missing installed skill from a package shipping one | With setup authorization, run `get` to install the locked skill. Preserve installed copies during review. |
 
 IDs above have the `wayfinder/` prefix. A Profile with no skill contributes rules
 but no judgment. See [operations](../use-wayfinder/references/operations.md) for
@@ -52,8 +55,8 @@ using its changelog/guidance. `upgrade` intentionally advances mutable refs.
 
 ## Route by operation
 
-Read the routed material before making the write. One write often touches
-several rows.
+Read only the material needed for the operation. For sibling references
+over MCP, load the named skill from the same server before opening its files.
 
 | Doing | Read first |
 | --- | --- |
@@ -75,13 +78,13 @@ A write is complete only when all of these exist:
    validates. Never edit a generated index by hand. Without such a Profile,
    `--fix` writes nothing and reports `wayfinder/fix-not-applied`. Update
    each `index.md` the bundle keeps yourself, per OKF §8. A fix that writes
-   leaves okf's lock file, `.okf.lock`, at the bundle root; never commit it,
-   and add it to the project's `.gitignore` if it is missing.
+   leaves okf's lock file, `.okf.lock`, at the bundle root. Follow the
+   project's lock-file policy. Keep it out of commits by default.
 3. A `log.md` entry for a lifecycle event, under today's `## YYYY-MM-DD`
    heading, newest first, as `* **<Lead word>**: <what changed>`. The Profile
    skills say which events to log. A formatting-only change needs no entry.
 4. A passing `wayfinder validate <bundle>` over the whole bundle. Repair
-   deterministic failures before finishing.
+   failures in scope. Report unrelated failures and any unverified gate.
 5. A scoped Profile Review per
    [references/profile-assessment.md](./references/profile-assessment.md),
    with its report in the interaction or pull request.
